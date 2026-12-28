@@ -1,0 +1,52 @@
+import "reflect-metadata";
+import "dotenv/config";
+import { NestFactory, APP_GUARD } from "@nestjs/core";
+import { Module, Inject, Controller, Get, Post, Put, Delete, Body, Param, Req, Injectable, CanActivate, ExecutionContext, UseGuards, BadRequestException, UnauthorizedException, ConflictException, NotFoundException, ServiceUnavailableException, OnModuleDestroy } from "@nestjs/common";
+import { JwtModule, JwtService } from "@nestjs/jwt";
+import { ThrottlerModule, ThrottlerGuard, Throttle } from "@nestjs/throttler";
+import { SwaggerModule, DocumentBuilder, ApiBearerAuth } from "@nestjs/swagger";
+import { PrismaClient, Prisma } from "@prisma/client";
+import { OAuth2Client } from "google-auth-library";
+import helmet from "helmet";
+import { z } from "zod";
+import type { Request } from "express";
+import { authSchema,registerSchema,subscriptionSchema,methodSchema,chargeSchema } from "./domain";
+import { hashPassword,verifyPassword,requiredSecret } from "./security";
+type AuthReq=Request & {userId:string};
+function parse<S extends z.ZodTypeAny>(schema:S,body:unknown):z.output<S>{const r=schema.safeParse(body);if(!r.success)throw new BadRequestException(r.error.issues.map(i=>i.path.join(".")+": "+i.message));return r.data;}
+@Injectable() class DB extends PrismaClient implements OnModuleDestroy {async onModuleDestroy(){await this.$disconnect();}}
+@Injectable() class AuthGuard implements CanActivate {
+ constructor(@Inject(JwtService) private jwt:JwtService){}
+ async canActivate(ctx:ExecutionContext){const req=ctx.switchToHttp().getRequest<AuthReq>();const token=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];if(!token)throw new UnauthorizedException();try{const claims=await this.jwt.verifyAsync(token,{algorithms:["HS256"],issuer:"recurivo",audience:"recurivo-web"});if(typeof claims.sub!=="string")throw new Error();req.userId=claims.sub;return true;}catch{throw new UnauthorizedException("Invalid or expired session");}}
+}
+@Controller("auth") @Throttle({default:{limit:8,ttl:60000}})
+class AuthController{
+ constructor(@Inject(DB) private db:DB,@Inject(JwtService) private jwt:JwtService){}
+ private async token(user:{id:string;name:string;email:string}){return {token:await this.jwt.signAsync({sub:user.id}),user:{id:user.id,name:user.name,email:user.email}};}
+ @Post("register") async register(@Body() raw:unknown){const {name,email,password}=parse(registerSchema,raw);try{const u=await this.db.user.create({data:{name,email,passwordHash:await hashPassword(password)}});return this.token(u);}catch(e){if(e instanceof Prisma.PrismaClientKnownRequestError&&e.code==="P2002")throw new ConflictException("Account already exists");throw e;}}
+ @Post("login") async login(@Body() raw:unknown){const {email,password}=parse(authSchema,raw);const u=await this.db.user.findUnique({where:{email}});if(!u?.passwordHash||!await verifyPassword(password,u.passwordHash))throw new UnauthorizedException("Invalid credentials");return this.token(u);}
+ @Post("google") async google(@Body() raw:unknown){const {credential}=parse(z.object({credential:z.string().min(20).max(10000)}).strict(),raw);const audience=process.env.GOOGLE_CLIENT_ID;if(!audience)throw new ServiceUnavailableException("Google sign-in not configured");let p;try{p=(await new OAuth2Client(audience).verifyIdToken({idToken:credential,audience})).getPayload();}catch{throw new UnauthorizedException("Invalid Google credential");}if(!p?.email||!p.email_verified||!p.sub)throw new UnauthorizedException("Verified Google email required");const existing=await this.db.user.findUnique({where:{googleSub:p.sub}});if(existing)return this.token(existing);const email=p.email.toLowerCase();if(await this.db.user.findUnique({where:{email}}))throw new ConflictException("Existing account: use your original sign-in method");try{return this.token(await this.db.user.create({data:{email,name:p.name||email,googleSub:p.sub}}));}catch(e){if(e instanceof Prisma.PrismaClientKnownRequestError&&e.code==="P2002")throw new ConflictException("Account already exists");throw e;}}
+ @Get("me") @UseGuards(AuthGuard) async me(@Req() req:AuthReq){const u=await this.db.user.findUnique({where:{id:req.userId},select:{id:true,name:true,email:true}});if(!u)throw new UnauthorizedException();return u;}
+}
+@ApiBearerAuth() @UseGuards(AuthGuard) @Controller("subscriptions")
+class SubscriptionController{
+ constructor(@Inject(DB) private db:DB){}
+ @Get() list(@Req() r:AuthReq){return this.db.subscription.findMany({where:{userId:r.userId},include:{paymentMethod:{select:{id:true,label:true,kind:true,last4:true}},charges:{orderBy:{chargedAt:"desc"}}},orderBy:{nextCharge:"asc"}});}
+ private async method(userId:string,id?:string|null){if(id&&!await this.db.paymentMethod.findFirst({where:{id,userId}}))throw new BadRequestException("Unknown payment method");}
+ @Post() async create(@Req() r:AuthReq,@Body() raw:unknown){const d=parse(subscriptionSchema,raw);await this.method(r.userId,d.paymentMethodId);return this.db.subscription.create({data:{...d,nextCharge:new Date(d.nextCharge),manageUrl:d.manageUrl||null,userId:r.userId}});}
+ @Put(":id") async update(@Req() r:AuthReq,@Param("id") id:string,@Body() raw:unknown){const d=parse(subscriptionSchema,raw);await this.method(r.userId,d.paymentMethodId);const out=await this.db.subscription.updateMany({where:{id,userId:r.userId},data:{...d,nextCharge:new Date(d.nextCharge),manageUrl:d.manageUrl||null,paymentMethodId:d.paymentMethodId||null}});if(!out.count)throw new NotFoundException();return {ok:true};}
+ @Delete(":id") async remove(@Req() r:AuthReq,@Param("id") id:string){const out=await this.db.subscription.deleteMany({where:{id,userId:r.userId}});if(!out.count)throw new NotFoundException();return {ok:true};}
+ @Post(":id/charges") async charge(@Req() r:AuthReq,@Param("id") id:string,@Body() raw:unknown){const d=parse(chargeSchema,raw);const sub=await this.db.subscription.findFirst({where:{id,userId:r.userId}});if(!sub)throw new NotFoundException();return this.db.charge.create({data:{...d,chargedAt:new Date(d.chargedAt),subscriptionId:id,currency:sub.currency,expectedAmount:sub.amount}});}
+}
+@ApiBearerAuth() @UseGuards(AuthGuard) @Controller("payment-methods")
+class MethodController{
+ constructor(@Inject(DB) private db:DB){}
+ @Get() list(@Req() r:AuthReq){return this.db.paymentMethod.findMany({where:{userId:r.userId},orderBy:{createdAt:"desc"}});}
+ @Post() create(@Req() r:AuthReq,@Body() raw:unknown){const d=parse(methodSchema,raw);return this.db.paymentMethod.create({data:{...d,last4:d.last4||null,userId:r.userId}});}
+ @Delete(":id") async remove(@Req() r:AuthReq,@Param("id") id:string){const out=await this.db.paymentMethod.deleteMany({where:{id,userId:r.userId}});if(!out.count)throw new NotFoundException();return {ok:true};}
+}
+@Controller("health") class HealthController{@Get() health(){return {status:"ok"};}}
+@Module({imports:[JwtModule.register({secret:requiredSecret(process.env.JWT_SECRET),signOptions:{expiresIn:"2h",issuer:"recurivo",audience:"recurivo-web",algorithm:"HS256"}}),ThrottlerModule.forRoot([{ttl:60000,limit:120}])],controllers:[HealthController,AuthController,SubscriptionController,MethodController],providers:[DB,AuthGuard,{provide:APP_GUARD,useClass:ThrottlerGuard}]})
+class AppModule{}
+async function bootstrap(){const app=await NestFactory.create(AppModule);app.use(helmet());app.enableCors({origin:(process.env.WEB_ORIGIN||"http://localhost:5173").split(",").map(x=>x.trim()),methods:["GET","POST","PUT","DELETE","OPTIONS"],allowedHeaders:["Content-Type","Authorization"]});app.setGlobalPrefix("api");if(process.env.NODE_ENV!=="production"){const config=new DocumentBuilder().setTitle("Recurivo API").setVersion("0.1").addBearerAuth().build();SwaggerModule.setup("docs",app,SwaggerModule.createDocument(app,config));}app.enableShutdownHooks();await app.listen(Number(process.env.PORT||3000),"0.0.0.0");}
+void bootstrap();

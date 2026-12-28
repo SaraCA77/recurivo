@@ -1,0 +1,82 @@
+generator client {
+  provider = "prisma-client-js"
+}
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+enum Frequency {
+  WEEKLY
+  MONTHLY
+  QUARTERLY
+  SEMIANNUAL
+  YEARLY
+}
+enum SubStatus {
+  ACTIVE
+  TRIAL
+  PAUSED
+  CANCELLED
+}
+enum ChargeStatus {
+  REPORTED
+  INVOICED
+  CONFIRMED
+}
+model User {
+  id String @id @default(uuid())
+  email String @unique
+  name String
+  passwordHash String?
+  googleSub String? @unique
+  createdAt DateTime @default(now())
+  methods PaymentMethod[]
+  subscriptions Subscription[]
+}
+model PaymentMethod {
+  id String @id @default(uuid())
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  label String
+  kind String
+  last4 String?
+  createdAt DateTime @default(now())
+  subscriptions Subscription[]
+  @@index([userId])
+}
+model Subscription {
+  id String @id @default(uuid())
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name String
+  category String
+  plan String?
+  amount Decimal @db.Decimal(14,2)
+  currency String
+  frequency Frequency
+  status SubStatus @default(ACTIVE)
+  nextCharge DateTime @db.Date
+  autoRenew Boolean @default(true)
+  notify Boolean @default(true)
+  manageUrl String?
+  paymentMethodId String?
+  paymentMethod PaymentMethod? @relation(fields: [paymentMethodId], references: [id], onDelete: SetNull)
+  charges Charge[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([userId, nextCharge])
+}
+model Charge {
+  id String @id @default(uuid())
+  subscriptionId String
+  subscription Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  amount Decimal @db.Decimal(14,2)
+  expectedAmount Decimal @db.Decimal(14,2)
+  currency String
+  chargedAt DateTime @db.Date
+  status ChargeStatus
+  note String?
+  createdAt DateTime @default(now())
+  @@index([subscriptionId, chargedAt])
+}
