@@ -204,12 +204,51 @@ export function parseMessages(m:Message):Candidate[]{
 }
 // Compatibility helper for one-item receipts and existing parser consumers.
 export function parseMessage(m:Message):Candidate|null{return parseMessages(m)[0]||null;}
-export async function scanGmail(token:string,signal:AbortSignal):Promise<{candidates:Candidate[];scanned:number;limited:boolean}>{
+export type ScanProgress={stage:"search"|"read";scanned:number;total:number};
+export type ScanResult={candidates:Candidate[];scanned:number;limited:boolean;skipped:number;warning?:string};
+type GmailErrorBody={error?:{status?:string;errors?:{reason?:string}[];details?:{reason?:string}[]}};
+export function classifyGmailError(status:number,body:GmailErrorBody):string{
+ const reasons=[...(body?.error?.errors||[]),...(body?.error?.details||[])].map(r=>r.reason);
+ const has=(...values:string[])=>reasons.some(r=>values.includes(r||""));
+ if(status===401||has("authError","invalidCredentials","UNAUTHENTICATED"))return "GMAIL_AUTH";
+ if(has("dailyLimitExceeded","quotaExceeded","QUOTA_EXCEEDED"))return "GMAIL_QUOTA";
+ if(status===429||has("rateLimitExceeded","userRateLimitExceeded","RATE_LIMIT_EXCEEDED"))return "GMAIL_RATE";
+ if(has("accessNotConfigured","SERVICE_DISABLED","serviceDisabled"))return "GMAIL_API_DISABLED";
+ if(has("insufficientPermissions","ACCESS_TOKEN_SCOPE_INSUFFICIENT","insufficientAuthenticationScopes"))return "GMAIL_SCOPE";
+ if(has("domainPolicy","ORG_RESTRICTION_VIOLATION"))return "GMAIL_POLICY";
+ if(status===403)return "GMAIL_403";
+ if(status===404)return "GMAIL_NOT_FOUND";
+ if(status===400)return "GMAIL_REQUEST";
+ if(status>=500)return "GMAIL_TEMPORARY";
+ return "GMAIL_ERROR";
+}
+function wait(ms:number,signal:AbortSignal):Promise<void>{
+ return new Promise((resolve,reject)=>{
+  if(signal.aborted){reject(new DOMException("Aborted","AbortError"));return}
+  const cancel=()=>{clearTimeout(timer);reject(new DOMException("Aborted","AbortError"))};
+  const timer=setTimeout(()=>{signal.removeEventListener("abort",cancel);resolve()},ms);
+  signal.addEventListener("abort",cancel,{once:true});
+ });
+}
+export async function scanGmail(token:string,signal:AbortSignal,onProgress?:(p:ScanProgress)=>void,limit:50|200=200):Promise<ScanResult>{
  const base="https://gmail.googleapis.com/gmail/v1/users/me";
  async function get<T>(path:string):Promise<T>{
-  const res=await fetch(base+path,{headers:{Authorization:"Bearer "+token},signal,cache:"no-store"});
-  if(!res.ok)throw new Error("GMAIL_"+res.status);
-  return res.json();
+  for(let attempt=0;;attempt++){
+   signal.throwIfAborted();
+   const res=await fetch(base+path,{headers:{Authorization:"Bearer "+token},signal,cache:"no-store"});
+   if(res.ok)return res.json();
+   // Only retain a sanitized internal classification. Never surface Google's raw response.
+   const body=await res.json().catch(()=>({})) as GmailErrorBody;
+   const code=classifyGmailError(res.status,body);
+   if((code==="GMAIL_RATE"||code==="GMAIL_TEMPORARY")&&attempt<3){
+    const header=res.headers.get("Retry-After");
+    const retryAfter=header?(Number.isFinite(Number(header))?Number(header)*1000:Date.parse(header)-Date.now()):0;
+    if(retryAfter>15000)throw new Error(code);
+    await wait(Math.max(1000*2**attempt+Math.random()*250,retryAfter||0),signal);
+    continue;
+   }
+   throw new Error(code);
+  }
  }
  // Dedicated provider queries reserve capacity for annual receipts and prevent newer generic
  // emails from crowding them out; all queries also search receipt terms in body text.
@@ -220,14 +259,33 @@ export async function scanGmail(token:string,signal:AbortSignal):Promise<{candid
   {q:'newer_than:365d {from:hostinger.com from:hostinger.es from:hostinger.com.br} '+terms,max:40},
   {q:'newer_than:365d -from:apple.com -from:godaddy.com -from:hostinger.com -from:hostinger.es -from:hostinger.com.br {subject:invoice subject:receipt subject:subscription subject:renewal subject:factura subject:recibo subject:suscripción subject:renovación subject:cobro subject:payment subject:pago "amount paid" "total pagado" "payment received" "pago recibido" "billing period" "período de facturación"}',max:80},
  ];
- const lists=await Promise.all(queries.map(({q,max})=>get<{messages?:{id:string}[];nextPageToken?:string}>("/messages?"+new URLSearchParams({q,maxResults:String(max),fields:"messages(id),nextPageToken"}))));
- const ids=[...new Set(lists.flatMap(l=>(l.messages||[]).map(m=>m.id)))],candidates:Candidate[]=[];
- for(let i=0;i<ids.length;i+=6){
-  const batch=await Promise.all(ids.slice(i,i+6).map(id=>get<Message>("/messages/"+encodeURIComponent(id)+"?format=full")));
-  for(const m of batch)candidates.push(...parseMessages(m));
+ const lists:{messages?:{id:string}[];nextPageToken?:string}[]=[],candidates:Candidate[]=[];
+ let warning:string|undefined,scanned=0,skipped=0;
+ onProgress?.({stage:"search",scanned:0,total:0});
+ // Sequential searches and at most two concurrent message downloads per mailbox.
+ // If Google refuses a request, don't keep hammering the mailbox.
+ for(const {q,max} of queries){
+  try{lists.push(await get("/messages?"+new URLSearchParams({q,maxResults:String(limit===50?max/4:max),fields:"messages(id),nextPageToken"})))}
+  catch(e){signal.throwIfAborted();warning=(e as Error).message;break}
  }
+ const ids=[...new Set(lists.flatMap(l=>(l.messages||[]).map(m=>m.id)))];
+ // A rate or permission failure during search should not trigger more requests.
+ if(warning)throw new Error(warning);
+ onProgress?.({stage:"read",scanned:0,total:ids.length});
+ for(let i=0;i<ids.length;i+=2){
+  const batch=await Promise.allSettled(ids.slice(i,i+2).map(id=>get<Message>("/messages/"+encodeURIComponent(id)+"?format=full")));
+  for(const r of batch){
+   signal.throwIfAborted();
+   if(r.status==="fulfilled"){scanned++;candidates.push(...parseMessages(r.value));}
+   else {skipped++;const code=(r.reason as Error).message;if(code!=="GMAIL_NOT_FOUND")warning=code.startsWith("GMAIL_")?code:"GMAIL_ERROR";}
+  }
+  onProgress?.({stage:"read",scanned,total:ids.length});
+  if(warning)break;
+  if(i+2<ids.length)await wait(150,signal);
+ }
+ if(warning&&!scanned)throw new Error(warning);
  const unique=new Map<string,Candidate>();
  for(const c of candidates.sort((a,b)=>b.date.localeCompare(a.date))){const k=c.name.toLowerCase()+"|"+c.currency;if(!unique.has(k)||(!unique.get(k)!.amount&&c.amount))unique.set(k,c);}
  const matches=[...unique.values()];
- return {candidates:matches.filter(c=>c.amount||c.currency||!matches.some(x=>x.name.toLowerCase()===c.name.toLowerCase()&&!!x.amount)),scanned:ids.length,limited:lists.some(l=>!!l.nextPageToken)};
+ return {candidates:matches.filter(c=>c.amount||c.currency||!matches.some(x=>x.name.toLowerCase()===c.name.toLowerCase()&&!!x.amount)),scanned,limited:lists.some(l=>!!l.nextPageToken),skipped,warning};
 }

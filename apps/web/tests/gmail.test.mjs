@@ -93,3 +93,46 @@ test("Scan reserves vendor search capacity, searches 365 days and deduplicates m
   assert.equal(result.scanned,1);assert.equal(result.candidates[0].name,"iCloud+");
  }finally{globalThis.fetch=prev;}
 });
+
+import {classifyGmailError} from "../src/gmail.ts";
+test("403 reason distinguishes throttling, quota, scope, and disabled API",()=>{
+ const err=reason=>({error:{errors:[{reason}]}});
+ assert.equal(classifyGmailError(403,err("userRateLimitExceeded")),"GMAIL_RATE");
+ assert.equal(classifyGmailError(403,err("dailyLimitExceeded")),"GMAIL_QUOTA");
+ assert.equal(classifyGmailError(403,err("insufficientPermissions")),"GMAIL_SCOPE");
+ assert.equal(classifyGmailError(403,{error:{details:[{reason:"SERVICE_DISABLED"}]}}),"GMAIL_API_DISABLED");
+ assert.equal(classifyGmailError(403,err("domainPolicy")),"GMAIL_POLICY");
+ assert.equal(classifyGmailError(403,err("forbidden")),"GMAIL_403");
+ assert.equal(classifyGmailError(401,{}),"GMAIL_AUTH");
+ assert.equal(classifyGmailError(429,{}),"GMAIL_RATE");
+});
+test("Retry a temporary 403 rate limit then finish scan",async()=>{
+ const prev=globalThis.fetch;let count=0;
+ globalThis.fetch=async()=>++count===1?new Response(JSON.stringify({error:{errors:[{reason:"rateLimitExceeded"}]}}),{status:403}):new Response(JSON.stringify({messages:[]}));
+ try{const result=await scanGmail("test",new AbortController().signal);assert.equal(count,5);assert.equal(result.scanned,0)}
+ finally{globalThis.fetch=prev}
+});
+test("Permission failure halts search without retry",async()=>{
+ const prev=globalThis.fetch;let count=0;
+ globalThis.fetch=async()=>{count++;return new Response(JSON.stringify({error:{errors:[{reason:"insufficientPermissions"}]}}),{status:403})};
+ try{await assert.rejects(scanGmail("test",new AbortController().signal),/GMAIL_SCOPE/);assert.equal(count,1)}
+ finally{globalThis.fetch=prev}
+});
+test("Keep successfully scanned invoice after a later quota error",async()=>{
+ const prev=globalThis.fetch;
+ globalThis.fetch=async(url)=>{
+  const u=new URL(url);
+  if(u.pathname.endsWith("/messages"))return new Response(JSON.stringify({messages:[{id:"first"},{id:"second"},{id:"third"}]}));
+  if(u.pathname.endsWith("/first"))return new Response(JSON.stringify(invoice("Apple <no_reply@email.apple.com>","Your receipt from Apple","iCloud+\nMonthly\nUSD 3.99")));
+  if(u.pathname.endsWith("/third"))throw new Error("unexpected third request");
+  return new Response(JSON.stringify({error:{errors:[{reason:"dailyLimitExceeded"}]}}),{status:403});
+ };
+ try{const result=await scanGmail("test",new AbortController().signal);assert.equal(result.scanned,1);assert.equal(result.warning,"GMAIL_QUOTA");assert.equal(result.candidates[0].name,"iCloud+")}
+ finally{globalThis.fetch=prev}
+});
+test("Quick scan has a 50-message budget with provider searches",async()=>{
+ const prev=globalThis.fetch;const calls=[];
+ globalThis.fetch=async(url)=>{calls.push(new URL(url));return new Response(JSON.stringify({messages:[]}))};
+ try{await scanGmail("test",new AbortController().signal,undefined,50);assert.equal(calls.reduce((n,u)=>n+Number(u.searchParams.get("maxResults")),0),50)}
+ finally{globalThis.fetch=prev}
+});
