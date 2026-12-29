@@ -39,3 +39,57 @@ test("Do not parse cancellation or generic purchase",()=>{
  assert.equal(parseMessage(message("Purchase receipt",part("text/plain","Total USD 20"))),null);
 });
 test("Semiannual isn't annual",()=>assert.equal(parseMessage(message("Subscription receipt",part("text/plain","Semiannual payment USD 20"))).frequency,"SEMIANNUAL"));
+
+import {parseMessages,scanGmail} from "../src/gmail.ts";
+const invoice=(from,subject,body,mimeType="text/plain")=>({...message(subject,part(mimeType,body)),payload:{...part(mimeType,body),headers:[{name:"From",value:from},{name:"Subject",value:subject}]}});
+test("Apple invoice splits iCloud+ and Music, not the shared total",()=>{
+ const items=parseMessages(invoice("Apple <no_reply@email.apple.com>","Tu recibo de Apple","iCloud+\niCloud+ con 50 GB (mensual)\nCOP $3.900\nApple Music\nSuscripción mensual\nCOP $16.900\nTotal\nCOP $20.800"));
+ assert.deepEqual(items.map(c=>[c.name,c.amount,c.currency,c.frequency]),[["iCloud+","3900","COP","MONTHLY"],["Apple Music","16900","COP","MONTHLY"]]);
+ assert.equal(items[0].plan,"50 GB");
+});
+test("Apple third-party subscription name",()=>{
+ const [c]=parseMessages(invoice("Apple <no_reply@email.apple.com>","Tu factura de Apple","App Store\nFantastical\nSuscripción anual\nUSD 29.99\nTotal USD 29.99"));
+ assert.equal(c.name,"Apple · Fantastical");assert.equal(c.amount,"29.99");assert.equal(c.frequency,"YEARLY");
+});
+test("Apple receipt without recurring evidence remains a candidate for review",()=>{
+ const [c]=parseMessages(invoice("Apple <no_reply@email.apple.com>","Tu factura de Apple","App Store\nTotal USD 12.00"));
+ assert.equal(c.name,"Apple · App Store");assert.equal(c.invoiceOnly,true);assert.equal(c.amount,"12");
+});
+test("Apple shared total never assigned to items with no line price",()=>{
+ const items=parseMessages(invoice("Apple <no_reply@email.apple.com>","Your receipt from Apple","Apple Music\nMonthly\niCloud+\nMonthly\nTotal USD 20"));
+ assert.equal(items.length,2);assert.ok(items.every(c=>!c.amount));
+});
+test("GoDaddy renewal captures item, domain, amount and annual period",()=>{
+ const [c]=parseMessages(invoice("GoDaddy <receipts@godaddy.com>","Su recibo de GoDaddy","Número de pedido 12345\nRenovación de dominio\nexample.com\n1 año\n$ 89.900 COP\nTotal $ 89.900 COP"));
+ assert.equal(c.name,"GoDaddy · Renovación de dominio · example.com");assert.equal(c.amount,"89900");assert.equal(c.currency,"COP");assert.equal(c.frequency,"YEARLY");
+});
+test("Hostinger invoice identifies hosting plan even without recurring keyword",()=>{
+ const [c]=parseMessages(invoice("Hostinger <billing@hostinger.com>","Factura de Hostinger","Factura: 1234\nProducto: Premium Web Hosting\n12 meses\nUSD 35.88\nTotal USD 35.88"));
+ assert.equal(c.name,"Hostinger · Premium Web Hosting");assert.equal(c.amount,"35.88");assert.equal(c.frequency,"YEARLY");
+});
+test("Hostinger item rows have independent prices",()=>{
+ const items=parseMessages(invoice("Hostinger <billing@hostinger.com>","Invoice","<table><tr><td>Product: Business Web Hosting</td><td>USD 79.99</td></tr><tr><td>Domain renewal example.com</td><td>USD 15.99</td></tr><tr><td>Total</td><td>USD 95.98</td></tr></table>","text/html"));
+ assert.deepEqual(items.map(c=>[c.name,c.amount]),[["Hostinger · Business Web Hosting","79.99"],["Hostinger · Domain renewal example.com","15.99"]]);
+});
+test("Other provider invoice with labeled item requires recurrence confirmation",()=>{
+ const [c]=parseMessages(invoice("Example <billing@billing.example.com>","Your invoice","Product: Pro editor\nTotal paid USD 25"));
+ assert.equal(c.name,"Example · Pro editor");assert.equal(c.amount,"25");assert.equal(c.invoiceOnly,true);assert.equal(c.invoiceTotal,true);
+});
+test("Provider promotion does not pass as invoice",()=>{
+ assert.deepEqual(parseMessages(invoice("Hostinger <offers@hostinger.com>","Hosting offer","Save on hosting USD 10. Unsubscribe from subscription billing updates")),[]);
+});
+test("Scan reserves vendor search capacity, searches 365 days and deduplicates message IDs",async()=>{
+ const prev=globalThis.fetch;const calls=[];
+ globalThis.fetch=async(url)=>{
+  const u=new URL(url);calls.push(u);
+  if(u.pathname.endsWith("/messages"))return new Response(JSON.stringify({messages:[{id:"same"}]}));
+  return new Response(JSON.stringify(invoice("Apple <no_reply@email.apple.com>","Your receipt from Apple","iCloud+\nMonthly\nUSD 3.99")));
+ };
+ try{
+  const result=await scanGmail("test",new AbortController().signal);
+  const lists=calls.filter(x=>x.pathname.endsWith("/messages"));
+  assert.equal(lists.length,4);assert.ok(lists.every(l=>l.searchParams.get("q").includes("newer_than:365d")));
+  assert.equal(lists.reduce((n,l)=>n+Number(l.searchParams.get("maxResults")),0),200);
+  assert.equal(result.scanned,1);assert.equal(result.candidates[0].name,"iCloud+");
+ }finally{globalThis.fetch=prev;}
+});

@@ -1,12 +1,12 @@
 export const GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
-export type Candidate = {name:string; category:string; amount:string; currency:string; frequency:string; date:string};
+export type Candidate = {name:string; category:string; amount:string; currency:string; frequency:string; date:string; provider?:string; invoiceOnly?:boolean; invoiceTotal?:boolean; plan?:string};
 type Part = {mimeType?:string;filename?:string;body?:{data?:string};parts?:Part[];headers?:{name:string;value:string}[]};
 export type Message = {internalDate?:string;payload?:Part};
 const vendors: [string,string,string[]][] = [
- ["Netflix","ENTERTAINMENT",["netflix.com"]],["Spotify","ENTERTAINMENT",["spotify.com"]],["YouTube","ENTERTAINMENT",["youtube.com"]],["Apple","ENTERTAINMENT",["apple.com"]],["Microsoft","SOFTWARE",["microsoft.com"]],["GitHub","SOFTWARE",["github.com"]],["OpenAI","AI",["openai.com"]],["Anthropic","AI",["anthropic.com"]],["Google","CLOUD",["google.com"]],["Adobe","SOFTWARE",["adobe.com"]],["Canva","SOFTWARE",["canva.com"]],["Disney+","ENTERTAINMENT",["disneyplus.com"]],["Notion","SOFTWARE",["notion.so","makenotion.com"]],["Vercel","CLOUD",["vercel.com"]],["Railway","CLOUD",["railway.com","railway.app"]],["Amazon","ENTERTAINMENT",["amazon.com","primevideo.com"]],["Platzi","EDUCATION",["platzi.com"]]
+ ["Netflix","ENTERTAINMENT",["netflix.com"]],["Spotify","ENTERTAINMENT",["spotify.com"]],["YouTube","ENTERTAINMENT",["youtube.com"]],["Apple","ENTERTAINMENT",["apple.com"]],["GoDaddy","CLOUD",["godaddy.com"]],["Hostinger","CLOUD",["hostinger.com","hostinger.es","hostinger.com.br"]],["Microsoft","SOFTWARE",["microsoft.com"]],["GitHub","SOFTWARE",["github.com"]],["OpenAI","AI",["openai.com"]],["Anthropic","AI",["anthropic.com"]],["Google","CLOUD",["google.com"]],["Adobe","SOFTWARE",["adobe.com"]],["Canva","SOFTWARE",["canva.com"]],["Disney+","ENTERTAINMENT",["disneyplus.com"]],["Notion","SOFTWARE",["notion.so","makenotion.com"]],["Vercel","CLOUD",["vercel.com"]],["Railway","CLOUD",["railway.com","railway.app"]],["Amazon","ENTERTAINMENT",["amazon.com","primevideo.com"]],["Platzi","EDUCATION",["platzi.com"]]
 ];
-const recurring = /subscription|suscripci[oó]n|renewal|renovaci[oó]n|recurring|recurrente|membership|membres[ií]a|plan mensual|monthly plan|annual plan|plan anual|billing period|per[ií]odo de facturaci[oó]n/i;
-const receipt = /invoice|factura|receipt|recibo|payment|pago|charge|cobro|billing|facturaci[oó]n/i;
+const recurring = /auto.?renew|renews|renewed|se renueva|renovaci[oó]n autom[aá]tica|subscription|suscripci[oó]n|renewal|renovaci[oó]n|recurring|recurrente|membership|membres[ií]a|plan mensual|monthly plan|annual plan|plan anual|billing period|per[ií]odo de facturaci[oó]n/i;
+const receipt = /order confirmation|confirmaci[oó]n de pedido|comprobante|invoice|factura|receipt|recibo|payment|pago|charge|cobro|billing|facturaci[oó]n/i;
 function htmlText(s:string):string{
  const entities:Record<string,string>={nbsp:" ",thinsp:" ",ensp:" ",emsp:" ",amp:"&",dollar:"$",euro:"€",pound:"£",lt:"<",gt:">",quot:'"',apos:"'"};
  return s.replace(/<(script|style|head)\b[^>]*>[\s\S]*?<\/\1>/gi," ")
@@ -90,20 +90,120 @@ export function explicitAmount(input:string):{currency:string;amount:string}{
  if(ties.some(x=>x.amount!==top.amount||x.currency!==top.currency))return {currency:key,amount:""};
  return {amount:top.amount,currency:top.currency};
 }
-export function parseMessage(m:Message):Candidate|null{
+const frequencyOf=(text:string)=>
+ /semiannual|semi-annual|semestral|6\s*months|6\s*meses/i.test(text)?"SEMIANNUAL":
+ /annual|yearly|anual|per year|cada año|12\s*(?:months|meses)|1\s*(?:year|año)/i.test(text)?"YEARLY":
+ /quarterly|trimestral|3\s*(?:months|meses)/i.test(text)?"QUARTERLY":
+ /weekly|semanal/i.test(text)?"WEEKLY":/monthly|mensual|per month|por mes|cada mes|1\s*(?:month|mes)\b|\/mo\b/i.test(text)?"MONTHLY":"";
+const cleanName=(s:string)=>s.replace(/[\u0000-\u001f\u007f]/g," ").replace(/\s+/g," ").trim().slice(0,100);
+const appleProducts:[RegExp,string,string][]=[
+ [/\biCloud\s*\+|\biCloud\s+(?:storage|almacenamiento)|\biCloud\s+\d+\s*(?:GB|TB)/i,"iCloud+","CLOUD"],
+ [/\bApple\s+Music\b/i,"Apple Music","ENTERTAINMENT"],
+ [/\bApple\s+One\b/i,"Apple One","ENTERTAINMENT"],
+ [/\bApple\s+TV\s*\+|\bApple\s+TV\b/i,"Apple TV+","ENTERTAINMENT"],
+ [/\bApple\s+Arcade\b/i,"Apple Arcade","ENTERTAINMENT"],
+ [/\bApple\s+Fitness\s*\+?/i,"Apple Fitness+","HEALTH"],
+ [/\bApple\s+News\s*\+/i,"Apple News+","ENTERTAINMENT"],
+];
+const hostingProduct=/\b(?:web hosting|cloud hosting|wordpress hosting|managed wordpress|premium hosting|business hosting|hosting premium|hosting empresarial|hosting web|web hosting plus|essential hosting|hosting|domain registration|domain renewal|domain protection|registro de dominio|renovaci[oó]n de dominio|protecci[oó]n de dominio|digital certificate|ssl certificate|certificado ssl|ssl|professional email|correo profesional|business email|email hosting|website builder|creador de sitios web|website security|seguridad web|vps|email essentials|microsoft 365|domain|dominio)\b/i;
+const hostingDomains=/\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com(?:\.co|\.mx|\.br)?|net|org|co|io|app|dev|tech|online|site|store|es|info|xyz|me|cloud|ai|biz|gov|edu|uk)\b/gi;
+const strongTotal=/^(?:grand\s+total|payment\s+total|invoice\s+total|order\s+total|amount\s+(?:paid|due|charged)|(?:valor|monto|importe)\s+total|total(?:\s+(?:pagado|cobrado|a\s+pagar|facturado|due|paid))?)\b/i;
+const ignoreLine=/^(?:subtotal|tax\b|iva\b|impuesto|discount|descuento|shipping|env[ií]o|refund|reembolso|invoice\s+(?:number|no\.?|#)|n[uú]mero\s+de\s+factura|order\s+(?:number|no\.?|#)|payment\s+method|m[eé]todo\s+de\s+pago|billing\s+address|direcci[oó]n|apple\s+(?:id|account)|account\b|copyright|support\b|ayuda\b|terms\b|privacy\b|unsubscribe\b)/i;
+const lineLabel=/^(?:product(?:\s+name)?|item|description|service|plan|subscription|app(?:\s+name)?|producto|art[ií]culo|descripci[oó]n|servicio|nombre\s+del\s+producto|suscripci[oó]n|aplicaci[oó]n)\s*[:–-]\s*(.+)$/i;
+function trimPrice(s:string):string{
+ return cleanName(s.replace(new RegExp(String.raw`\s+(?:${marker})\s*${number}.*$`,"i"),"").replace(new RegExp(String.raw`\s+${number}\s*(?:${marker}).*$`,"i"),"").replace(/\s*\((?:monthly|annual|yearly|weekly|mensual|anual|semanal|subscription|suscripci[oó]n)(?:[^)]*)\)\s*$/i,"").replace(/\s+(?:monthly|yearly|annual|mensual|anual)\s*$/i,""));
+}
+function itemRows(provider:string,body:string):{index:number;name:string;category:string}[]{
+ const lines=body.split(/\n+/).map(s=>s.replace(/[\u00a0\u202f]/g," ").replace(/\s+/g," ").trim()).filter(Boolean);
+ const rows:{index:number;name:string;category:string}[]=[];
+ const skip=/^(?:subscription|suscripci[oó]n|monthly|mensual|annual|anual|yearly|renews|renovaci[oó]n|payment|pago|invoice|factura|receipt|recibo|order|pedido|thank|gracias|your\b|tu\b|su\b|apple$|godaddy$|hostinger$|app store$|total\b|price\b|precio\b|quantity\b|cantidad\b)/i;
+ for(let i=0;i<lines.length;i++){
+  const line=lines[i];if(line.length>220||ignoreLine.test(line)||strongTotal.test(line))continue;
+  const labeled=line.match(lineLabel)?.[1];
+  let name="",category=provider==="Apple"?"SOFTWARE":"CLOUD";
+  if(provider==="Apple"){
+   const known=appleProducts.find(([pattern])=>pattern.test(line));
+   if(known){name=known[1];category=known[2];}
+   else if(labeled&&!skip.test(labeled))name=trimPrice(labeled);
+   else {
+    // Apple often puts the app name on the row directly above the subscription description.
+    const next=lines[i+1]||"";
+    if(!skip.test(line)&&!ignoreLine.test(line)&&!explicitAmount(line).amount&&line.length<=100&&/^(?:subscription|suscripci[oó]n|monthly subscription|annual subscription|suscripci[oó]n mensual|suscripci[oó]n anual|renews\b|se renueva\b)/i.test(next))name=trimPrice(line);
+    else if(!skip.test(line)&&/\((?:monthly|yearly|annual|mensual|anual)\)/i.test(line))name=trimPrice(line);
+   }
+  }else if(provider==="GoDaddy"||provider==="Hostinger"){
+   const source=labeled||line;
+   const product=source.match(hostingProduct);
+   // Don't treat footer links, support links or marketing claims as products.
+   if(product&&source.length<=130&&(labeled||product.index!<35)&&!/^(?:your\b|tu\b|su\b|thank\b|gracias\b|invoice\b|factura\b|receipt\b|recibo\b|total\b)/i.test(source)&&!/\b(?:contact|support|help|ayuda|soporte|click|sign in|inicia sesi[oó]n|visit|visita|learn|conoce|oferta|offer|save|ahorra|buy now|compra ahora)\b/i.test(source)){
+    name=trimPrice(source);
+    const domain=[...source.matchAll(hostingDomains)].map(x=>x[0]).find(d=>!/(?:^|\.)(?:godaddy|hostinger)\./i.test(d));
+    // A product can have its domain in the next row.
+    const next=lines[i+1]||"";
+    const nextDomain=next.length<100&&!next.includes("@")&&!/https?:\/\//i.test(next)?[...next.matchAll(hostingDomains)].map(x=>x[0]).find(d=>!/(?:^|\.)(?:godaddy|hostinger)\./i.test(d)):undefined;
+    if(!domain&&nextDomain&&!ignoreLine.test(next)&&!strongTotal.test(next)&&(!hostingProduct.test(next)||/^(?:domain|dominio)\s*:/i.test(next)))name+=" · "+nextDomain;
+   }else if(labeled&&!skip.test(labeled)&&labeled.length<=100)name=trimPrice(labeled);
+   else if(/^(?:domain|dominio)\s*[:–-]\s*/i.test(line))name=trimPrice(line);
+   if(name&&rows.at(-1)?.index===i-1&&rows.at(-1)?.name.includes(name.replace(/^(?:domain|dominio)\s*:\s*/i,"")))continue;
+  }else if(labeled&&!skip.test(labeled)&&labeled.length<=100){name=trimPrice(labeled);category="OTHER";}
+  // Require a useful short item, not a sentence, a URL, or a payment identifier.
+  if(!name||name.length<2||name.length>100||/https?:\/\/|@|\b(?:invoice|factura|receipt|recibo)\s*(?:#|number|n[uú]mero)|^\d+$/i.test(name))continue;
+  const same=rows.find(r=>r.name.toLowerCase()===name.toLowerCase());
+  if(same&&i-same.index<=4)continue; // repeated title and plan line in the same item
+  rows.push({index:i,name,category});
+ }
+ return rows;
+}
+export function parseMessages(m:Message):Candidate[]{
  const h=(name:string)=>m.payload?.headers?.find(x=>x.name.toLowerCase()===name)?.value||"";
  const from=h("from"),subject=h("subject"),domain=from.match(/@([a-z0-9.-]+)/i)?.[1]?.toLowerCase()||"";
  const vendor=vendors.find(v=>v[2].some(d=>domain===d||domain.endsWith("."+d)));
  const body=textOf(m.payload),all=subject+"\n"+body;
- // Exclude generic purchases, marketing and card alerts without recurring evidence.
- if(!recurring.test(all)||!receipt.test(all))return null;
- if(/cancel(?:led|lation)|cancelad[ao]|payment failed|pago rechazado|refund|reembolso/i.test(subject))return null;
+ const provider=vendor?.[0]||"";
+ const targeted=["Apple","GoDaddy","Hostinger"].includes(provider);
+ // Exclude failed payments, refunds, and sales/offer emails; targeted receipts may lack the word "subscription".
+ if(!receipt.test(all)||/cancel(?:led|lation)|cancelad[ao]|payment failed|pago rechazado|refund|reembolso|payment declined|pago fallido|\b(?:offer|oferta|sale|descuento)\b/i.test(subject))return [];
+ const invoiceSignal=/invoice|receipt|factura|recibo|comprobante|order confirmation|confirmaci[oó]n de pedido|payment received|pago recibido|payment confirmation|confirmaci[oó]n de pago/i.test(subject)||/\b(?:invoice|factura|receipt|recibo)\s*(?:#|number|no\.?|n[uú]mero|id|:)|\b(?:total\s+(?:paid|pagado|cobrado)|amount paid|payment received|pago recibido)\b/i.test(body);
+ const genericInvoice=/invoice|factura|comprobante de pago|payment (?:received|confirmation)|pago recibido/i.test(subject)&&invoiceSignal;
+ if(!recurring.test(all)&&!(targeted&&invoiceSignal)&&!genericInvoice)return [];
  const sender=from.split("<")[0].trim().replace(/^["']|["']$/g,"");
- const name=(vendor?.[0]||sender||domain).slice(0,100);if(!name||!domain)return null;
- const frequency=/semiannual|semi-annual|semestral/i.test(all)?"SEMIANNUAL":/annual|yearly|anual|per year|cada año/i.test(all)?"YEARLY":/quarterly|trimestral/i.test(all)?"QUARTERLY":/weekly|semanal/i.test(all)?"WEEKLY":/monthly|mensual|per month|cada mes/i.test(all)?"MONTHLY":"";
+ const name=(provider||sender||domain).slice(0,100);if(!name||!domain)return [];
  const time=Number(m.internalDate),date=Number.isFinite(time)&&time>0?new Date(time).toISOString().slice(0,10):"";
- return {name,category:vendor?.[1]||"OTHER",...explicitAmount(all),frequency,date};
+ const common={provider:provider||undefined,date};
+ // Extract each product independently; never apply an invoice-wide total to separate items.
+ if(targeted||genericInvoice||recurring.test(all)){
+  const lines=body.split(/\n+/).map(s=>s.replace(/[\u00a0\u202f]/g," ").replace(/\s+/g," ").trim()).filter(Boolean);
+  const rows=itemRows(provider,body);
+  const items:Candidate[]=[];
+  for(let i=0;i<rows.length;i++){
+   const row=rows[i],stop=Math.min(rows[i+1]?.index??lines.length,row.index+8);
+   const block=lines.slice(row.index,stop);
+   const cut=block.findIndex((l,j)=>j>0&&strongTotal.test(l));
+   const detail=block.slice(0,cut<0?block.length:cut).filter(l=>!ignoreLine.test(l)).join("\n");
+   const value=explicitAmount(detail);
+   const frequency=frequencyOf(detail);
+   const plan=provider==="Apple"&&row.name==="iCloud+"?detail.match(/\b\d+(?:[.,]\d+)?\s*(?:GB|TB)\b/i)?.[0]:detail.match(/\b\d+\s*(?:months|meses|years|años)\b/i)?.[0];
+   let invoiceTotal=false;
+   // A sole identifiable hosting product may be billed via a separate total row.
+   // Label this explicitly; never spread an invoice total across multiple products.
+   if(!value.amount&&rows.length===1&&provider!=="Apple"&&invoiceSignal&&lines.some(l=>strongTotal.test(l))){
+    const total=explicitAmount(all);
+    if(total.amount){Object.assign(value,total);invoiceTotal=true;}
+   }
+   const fullName=cleanName(provider==="Apple"&&/^(?:Apple\s|iCloud)/i.test(row.name)?row.name:name+" · "+row.name);
+   items.push({...common,name:fullName,category:row.category==="OTHER"?(vendor?.[1]||"OTHER"):row.category,...value,frequency,plan,invoiceOnly:!frequency&&!recurring.test(detail),invoiceTotal});
+  }
+  if(items.length){
+   const unique=new Map<string,Candidate>();for(const item of items){const k=item.name.toLowerCase();const old=unique.get(k);if(!old||!old.amount&&item.amount)unique.set(k,item);else if(old.amount&&item.amount&&old.amount===item.amount&&!old.currency&&item.currency)unique.set(k,item);else if(old.amount&&item.amount&&(old.amount!==item.amount||(old.currency&&item.currency&&old.currency!==item.currency)))unique.set(k,{...old,amount:"",currency:""});}
+   return [...unique.values()];
+  }
+ }
+ const amount=explicitAmount(all);
+ if(!targeted&&!recurring.test(all)&&!amount.amount)return [];
+ return [{...common,name:targeted&&provider==="Apple"?"Apple · App Store":name,category:vendor?.[1]||"OTHER",...amount,frequency:frequencyOf(all),invoiceOnly:!recurring.test(all)&&!frequencyOf(all),invoiceTotal:!recurring.test(all)&&!!amount.amount}];
 }
+// Compatibility helper for one-item receipts and existing parser consumers.
+export function parseMessage(m:Message):Candidate|null{return parseMessages(m)[0]||null;}
 export async function scanGmail(token:string,signal:AbortSignal):Promise<{candidates:Candidate[];scanned:number;limited:boolean}>{
  const base="https://gmail.googleapis.com/gmail/v1/users/me";
  async function get<T>(path:string):Promise<T>{
@@ -111,15 +211,23 @@ export async function scanGmail(token:string,signal:AbortSignal):Promise<{candid
   if(!res.ok)throw new Error("GMAIL_"+res.status);
   return res.json();
  }
- const query='newer_than:90d {subject:invoice subject:receipt subject:subscription subject:renewal subject:factura subject:recibo subject:suscripción subject:renovación subject:cobro subject:payment subject:pago}';
- const list=await get<{messages?:{id:string}[];nextPageToken?:string}>("/messages?"+new URLSearchParams({q:query,maxResults:"50",fields:"messages(id),nextPageToken"}));
- const ids=list.messages||[],candidates:Candidate[]=[];
- for(let i=0;i<ids.length;i+=4){
-  const batch=await Promise.all(ids.slice(i,i+4).map(x=>get<Message>("/messages/"+encodeURIComponent(x.id)+"?format=full")));
-  for(const m of batch){const c=parseMessage(m);if(c)candidates.push(c);}
+ // Dedicated provider queries reserve capacity for annual receipts and prevent newer generic
+ // emails from crowding them out; all queries also search receipt terms in body text.
+ const terms='{invoice receipt factura recibo comprobante subscription suscripción renewal renovación billing facturación "payment received" "pago recibido" "payment confirmation" "confirmación de pago" "order confirmation" "confirmación de pedido" payment pago cobro}';
+ const queries=[
+  {q:'newer_than:365d from:apple.com '+terms,max:40},
+  {q:'newer_than:365d from:godaddy.com '+terms,max:40},
+  {q:'newer_than:365d {from:hostinger.com from:hostinger.es from:hostinger.com.br} '+terms,max:40},
+  {q:'newer_than:365d -from:apple.com -from:godaddy.com -from:hostinger.com -from:hostinger.es -from:hostinger.com.br {subject:invoice subject:receipt subject:subscription subject:renewal subject:factura subject:recibo subject:suscripción subject:renovación subject:cobro subject:payment subject:pago "amount paid" "total pagado" "payment received" "pago recibido" "billing period" "período de facturación"}',max:80},
+ ];
+ const lists=await Promise.all(queries.map(({q,max})=>get<{messages?:{id:string}[];nextPageToken?:string}>("/messages?"+new URLSearchParams({q,maxResults:String(max),fields:"messages(id),nextPageToken"}))));
+ const ids=[...new Set(lists.flatMap(l=>(l.messages||[]).map(m=>m.id)))],candidates:Candidate[]=[];
+ for(let i=0;i<ids.length;i+=6){
+  const batch=await Promise.all(ids.slice(i,i+6).map(id=>get<Message>("/messages/"+encodeURIComponent(id)+"?format=full")));
+  for(const m of batch)candidates.push(...parseMessages(m));
  }
  const unique=new Map<string,Candidate>();
  for(const c of candidates.sort((a,b)=>b.date.localeCompare(a.date))){const k=c.name.toLowerCase()+"|"+c.currency;if(!unique.has(k)||(!unique.get(k)!.amount&&c.amount))unique.set(k,c);}
  const matches=[...unique.values()];
- return {candidates:matches.filter(c=>c.amount||c.currency||!matches.some(x=>x.name.toLowerCase()===c.name.toLowerCase()&&!!x.amount)),scanned:ids.length,limited:!!list.nextPageToken};
+ return {candidates:matches.filter(c=>c.amount||c.currency||!matches.some(x=>x.name.toLowerCase()===c.name.toLowerCase()&&!!x.amount)),scanned:ids.length,limited:lists.some(l=>!!l.nextPageToken)};
 }
