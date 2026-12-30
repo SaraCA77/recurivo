@@ -25,3 +25,9 @@ test("unconfigured provider safely skips sending",async()=>{
  const prior=process.env.BREVO_API_KEY;delete process.env.BREVO_API_KEY;
  try{assert.equal(await sendMail("test@example.com",welcomeMessage("Test","en")),false)}finally{if(prior!==undefined)process.env.BREVO_API_KEY=prior}
 });
+
+test("both localized email types include author credit and verified social links in HTML and plain text",()=>{
+ for(const lang of ["es","en"] as const){for(const message of [welcomeMessage("Test",lang),resetMessage("ABCDEF0123456789",lang)]){
+  for(const content of [message.htmlContent,message.textContent]){assert.match(content,/By Sara Camacho/);assert.ok(content.includes("https://github.com/SaraCA77"));assert.ok(content.includes("https://www.linkedin.com/in/sara-camacho-albarracin-b267b915a/"));}
+ }}
+});
