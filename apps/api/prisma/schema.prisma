@@ -39,6 +39,7 @@ model User {
   createdAt DateTime @default(now())
   methods PaymentMethod[]
   subscriptions Subscription[]
+  savings SavingsEntry[]
 }
 model PaymentMethod {
   id String @id @default(uuid())
@@ -73,6 +74,8 @@ model Subscription {
   paymentMethodId String?
   paymentMethod PaymentMethod? @relation(fields: [paymentMethodId], references: [id], onDelete: SetNull)
   charges Charge[]
+  reviews UsageReview[]
+  sharedPeriods SharedPeriod[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@index([userId, nextCharge])
@@ -89,4 +92,35 @@ model Charge {
   note String?
   createdAt DateTime @default(now())
   @@index([subscriptionId, chargedAt])
+}
+
+model UsageReview {
+  subscriptionId String
+  subscription Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  month String
+  usage String
+  updatedAt DateTime @updatedAt
+  @@id([subscriptionId, month])
+}
+model SavingsEntry {
+  id String @id @default(uuid())
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name String
+  month String
+  amount Decimal @db.Decimal(14,2)
+  currency String
+  reason String
+  createdAt DateTime @default(now())
+  @@index([userId, month])
+}
+model SharedPeriod {
+  subscriptionId String
+  subscription Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  period String
+  currency String
+  mode String
+  rows Json
+  updatedAt DateTime @updatedAt
+  @@id([subscriptionId, period])
 }

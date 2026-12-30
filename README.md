@@ -30,7 +30,7 @@ Recurivo centraliza las suscripciones y los pagos recurrentes para saber qué pa
 - Suscripciones compartidas: titular o participante, número de personas, aporte individual y costo real estimado.
 - Importación opcional desde Gmail, búsqueda de recibos y facturas, reconocimiento de proveedores y sugerencias editables.
 - Importación desde imagen o cámara mediante OCR en el navegador; fecha y moneda inferidas se verifican antes de guardar.
-- Sugerencias de ahorro mediante reglas sobre categorías y registros del usuario.
+- Recurivo Insights: recomendaciones por reglas, comparación de importes facturados/confirmados, revisiones mensuales de uso, simulador de ahorro, ahorro real registrado por el usuario y aportes compartidos por fecha de cobro. Monedas separadas; no se verifican transferencias ni se cancela ningún servicio automáticamente.
 - Demo sin cuenta con datos ficticios; los cambios no se guardan de forma persistente.
 
 No tenemos conexión bancaria, no efectuamos pagos ni cancelamos suscripciones externas. Los importes y alertas son estimaciones; registrar una factura no significa que un banco haya confirmado el pago.
@@ -172,6 +172,10 @@ Verifica un remitente y, preferiblemente, autentica el dominio. Usa una API key 
 | GET/POST /payment-methods · DELETE /payment-methods/:id | Métodos de pago |
 
 Las rutas privadas requieren un token Bearer válido. Todas las consultas de suscripciones y métodos se limitan al usuario autenticado. La API usa validación de entradas y PostgreSQL Decimal para datos monetarios; no suma monedas diferentes.
+
+| GET /insights | Revisiones, ahorros y periodos compartidos de la cuenta |
+| PUT /insights/reviews/:id · PUT /insights/shared/:id | Guardar revisión mensual y aportes por fecha |
+| POST /insights/savings · DELETE /insights/savings/:id | Registrar o eliminar ahorro confirmado por el usuario |
 
 ## Despliegue
 

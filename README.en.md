@@ -35,6 +35,8 @@ Recurivo centralizes subscriptions and recurring payments so you can understand 
 
 Recurivo has no bank connection, does not process payments and does not cancel external subscriptions. Amounts and alerts are estimates; recording an invoice does not establish that a bank has confirmed payment.
 
+**Recurivo Insights:** rule-based recommendations, comparison of invoiced or confirmed charges, monthly usage reviews, savings simulator, user-recorded actual savings, and shared contributions per billing date. Currencies remain separate; transfers are not verified and services are not canceled automatically.
+
 ## Architecture
 
 ```mermaid
@@ -172,6 +174,10 @@ Verify a sender and preferably authenticate the sending domain. Use an API key r
 | GET/POST /payment-methods · DELETE /payment-methods/:id | Payment references |
 
 Private routes require a valid Bearer token. All subscription and payment-reference queries are scoped to the authenticated user. The API validates inputs and uses PostgreSQL Decimal for monetary values; amounts in different currencies are not added together.
+
+| GET /insights | Account reviews, savings and shared periods |
+| PUT /insights/reviews/:id · PUT /insights/shared/:id | Save monthly review and date-specific contributions |
+| POST /insights/savings · DELETE /insights/savings/:id | Create or delete user-confirmed savings |
 
 ## Deployment
 

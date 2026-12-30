@@ -16,6 +16,7 @@ import { authSchema,registerSchema,subscriptionSchema,methodSchema,chargeSchema,
 import {GOOGLE_WEB_ORIGIN,GOOGLE_HANDOFF_COOKIE,GOOGLE_HANDOFF_AUDIENCE,GOOGLE_HANDOFF_OPTIONS,readCookie,validGoogleCsrf} from "./google-return";
 import {forgotSchema,resetSchema,newResetCode,resetDigest,RESET_MINUTES,RESET_COOLDOWN_MS} from "./password-reset";
 import {mailReady,sendMail,welcomeMessage,resetMessage,type Language} from "./mail";
+import {reviewSchema,savingSchema,periodSchema,validPeriodRows} from "./insights";
 import { hashPassword,verifyPassword,requiredSecret } from "./security";
 type AuthReq=Request & {userId:string;sessionVersion:number};
 function parse<S extends z.ZodTypeAny>(schema:S,body:unknown):z.output<S>{const r=schema.safeParse(body);if(!r.success)throw new BadRequestException(r.error.issues.map(i=>i.path.join(".")+": "+i.message));return r.data;}
@@ -148,8 +149,37 @@ class MethodController{
  @Post() create(@Req() r:AuthReq,@Body() raw:unknown){const d=parse(methodSchema,raw);return this.db.paymentMethod.create({data:{...d,last4:d.last4||null,userId:r.userId}});}
  @Delete(":id") async remove(@Req() r:AuthReq,@Param("id") id:string){const out=await this.db.paymentMethod.deleteMany({where:{id,userId:r.userId}});if(!out.count)throw new NotFoundException();return {ok:true};}
 }
+@ApiBearerAuth() @UseGuards(AuthGuard) @Controller("insights")
+class InsightsController {
+ constructor(@Inject(DB) private db:DB){}
+ private async own(userId:string,id:string){const s=await this.db.subscription.findFirst({where:{id,userId}});if(!s)throw new NotFoundException();return s;}
+ @Get() async list(@Req() r:AuthReq){
+  const [reviews,savings,periods]=await Promise.all([
+   this.db.usageReview.findMany({where:{subscription:{userId:r.userId}},orderBy:{month:"desc"}}),
+   this.db.savingsEntry.findMany({where:{userId:r.userId},orderBy:[{month:"desc"},{createdAt:"desc"}]}),
+   this.db.sharedPeriod.findMany({where:{subscription:{userId:r.userId}},orderBy:{period:"desc"}})
+  ]);return {reviews,savings,periods};
+ }
+ @Put("reviews/:id") async review(@Req() r:AuthReq,@Param("id") id:string,@Body() raw:unknown){
+  const d=parse(reviewSchema,raw);await this.own(r.userId,id);
+  return this.db.usageReview.upsert({where:{subscriptionId_month:{subscriptionId:id,month:d.month}},create:{subscriptionId:id,...d},update:{usage:d.usage}});
+ }
+ @Post("savings") async createSaving(@Req() r:AuthReq,@Body() raw:unknown){
+  const d=parse(savingSchema,raw);return this.db.savingsEntry.create({data:{...d,userId:r.userId}});
+ }
+ @Delete("savings/:id") async deleteSaving(@Req() r:AuthReq,@Param("id") id:string){const out=await this.db.savingsEntry.deleteMany({where:{id,userId:r.userId}});if(!out.count)throw new NotFoundException();return {ok:true};}
+ @Put("shared/:id") async shared(@Req() r:AuthReq,@Param("id") id:string,@Body() raw:unknown){
+  const d=parse(periodSchema,raw),s=await this.own(r.userId,id);
+  const old=await this.db.sharedPeriod.findUnique({where:{subscriptionId_period:{subscriptionId:id,period:d.period}}});
+  const mode=old?.mode||s.shareMode, currency=old?.currency||s.currency;
+  if(mode!=="OWNER"&&mode!=="MEMBER")throw new BadRequestException("Not a shared subscription");
+  const count=old&&Array.isArray(old.rows)?old.rows.length:mode==="OWNER"?Math.max(1,s.shareCount-1):1;
+  if(!validPeriodRows(d.rows,currency,count))throw new BadRequestException("Invalid contribution rows");
+  return this.db.sharedPeriod.upsert({where:{subscriptionId_period:{subscriptionId:id,period:d.period}},create:{subscriptionId:id,period:d.period,currency,mode,rows:d.rows},update:{rows:d.rows}});
+ }
+}
 @Controller("health") class HealthController{@Get() health(){return {status:"ok"};}}
-@Module({imports:[JwtModule.register({secret:requiredSecret(process.env.JWT_SECRET),signOptions:{expiresIn:"2h",issuer:"recurivo",audience:"recurivo-web",algorithm:"HS256"}}),ThrottlerModule.forRoot([{ttl:60000,limit:120}])],controllers:[HealthController,AuthController,SubscriptionController,MethodController],providers:[DB,AuthGuard,{provide:APP_GUARD,useClass:ThrottlerGuard}]})
+@Module({imports:[JwtModule.register({secret:requiredSecret(process.env.JWT_SECRET),signOptions:{expiresIn:"2h",issuer:"recurivo",audience:"recurivo-web",algorithm:"HS256"}}),ThrottlerModule.forRoot([{ttl:60000,limit:120}])],controllers:[HealthController,AuthController,SubscriptionController,MethodController,InsightsController],providers:[DB,AuthGuard,{provide:APP_GUARD,useClass:ThrottlerGuard}]})
 class AppModule{}
 async function bootstrap(){const app=await NestFactory.create(AppModule);app.use(helmet());app.enableCors({origin:(process.env.WEB_ORIGIN||"http://localhost:5173").split(",").map(x=>x.trim()),methods:["GET","POST","PUT","DELETE","OPTIONS"],allowedHeaders:["Content-Type","Authorization"]});app.setGlobalPrefix("api");if(process.env.NODE_ENV!=="production"){const config=new DocumentBuilder().setTitle("Recurivo API").setVersion("0.1").addBearerAuth().build();SwaggerModule.setup("docs",app,SwaggerModule.createDocument(app,config));}app.enableShutdownHooks();await app.listen(Number(process.env.PORT||3000),"0.0.0.0");}
 void bootstrap();
