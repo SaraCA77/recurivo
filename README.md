@@ -4,9 +4,11 @@
 
 # Recurivo
 
-**Gestión inteligente de suscripciones · Smart subscription tracking**
+**Gestión inteligente de suscripciones**
 
-*Cada pago, bajo control. / Every payment, under control.*
+*Cada pago, bajo control.*
+
+**🇨🇴 Español** · [🇬🇧 English](README.en.md)
 
 [Aplicación beta](https://recurivo.vercel.app) · [Documentación legal](https://recurivo.vercel.app/legal.html) · [Roadmap](docs/ROADMAP.md) · [Seguridad](SECURITY.md)
 
@@ -194,9 +196,6 @@ Recurivo está en beta. Están pendientes la verificación inicial del correo lo
 
 No se ofrece asesoría financiera ni se garantiza la disponibilidad de proveedores externos.
 
-## English overview
-
-Recurivo is a bilingual subscription manager built with React, NestJS and PostgreSQL. It tracks upcoming charges, shared costs, payment references and optional browser-based Gmail/image imports. Google sign-in and email/password authentication are supported, including Brevo welcome and recovery messages. It is a beta portfolio project, not a banking or payment-processing platform. Follow the development, environment and deployment instructions above.
 
 ## Autora
 
