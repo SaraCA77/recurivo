@@ -30,6 +30,8 @@ model User {
   name String
   passwordHash String?
   googleSub String? @unique
+  legalVersion String?
+  legalAcceptedAt DateTime?
   createdAt DateTime @default(now())
   methods PaymentMethod[]
   subscriptions Subscription[]

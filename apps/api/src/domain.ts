@@ -11,7 +11,8 @@ export const subscriptionSchema=z.object({
 }).strict().refine(v=>!(["COP","CLP"].includes(v.currency)&&Number(v.amount)%1!==0),"Currency requires whole units").refine(v=>v.shareMode==="PERSONAL"?v.shareCount===1&&v.shareAmount===null&&!v.shareWith:v.shareCount>=2,"Invalid sharing configuration").refine(v=>v.shareAmount===null||(Number(v.shareAmount)<=Number(v.amount)&&(!["COP","CLP"].includes(v.currency)||Number(v.shareAmount)%1===0)),"Personal contribution must not exceed plan total and must match currency precision");
 export const chargeSchema=z.object({amount,chargedAt:dateOnly,status:z.enum(["REPORTED","INVOICED","CONFIRMED"]),note:z.string().trim().max(300).optional()}).strict();
 export const authSchema=z.object({email:z.string().trim().email().max(254).transform(v=>v.toLowerCase()),password:z.string().min(12).max(128)}).strict();
-export const registerSchema=authSchema.extend({name:z.string().trim().min(1).max(80)});
+export const LEGAL_VERSION="beta-1.0-2026-12-29";
+export const registerSchema=authSchema.extend({name:z.string().trim().min(1).max(80),legalVersion:z.literal(LEGAL_VERSION).optional()});
 export function monthlyFactor(f:string){return ({WEEKLY:52/12,MONTHLY:1,QUARTERLY:1/3,SEMIANNUAL:1/6,YEARLY:1/12} as Record<string,number>)[f]??0;}
 export function datesUntil(date:string,today:string){return Math.round((Date.parse(date.slice(0,10))-Date.parse(today.slice(0,10)))/86400000);}
 
