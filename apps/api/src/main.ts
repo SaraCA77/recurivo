@@ -9,24 +9,68 @@ import { PrismaClient, Prisma } from "@prisma/client";
 import { OAuth2Client } from "google-auth-library";
 import helmet from "helmet";
 import { z } from "zod";
+import {randomBytes} from "node:crypto";
+import {passwordChangeSchema,deleteAccountSchema,publicUser,validSessionVersion,validGoogleDeletionIdentity} from "./account";
 import type { Request } from "express";
 import { authSchema,registerSchema,subscriptionSchema,methodSchema,chargeSchema,expectedCharge,LEGAL_VERSION } from "./domain";
 import { hashPassword,verifyPassword,requiredSecret } from "./security";
-type AuthReq=Request & {userId:string};
+type AuthReq=Request & {userId:string;sessionVersion:number};
 function parse<S extends z.ZodTypeAny>(schema:S,body:unknown):z.output<S>{const r=schema.safeParse(body);if(!r.success)throw new BadRequestException(r.error.issues.map(i=>i.path.join(".")+": "+i.message));return r.data;}
 @Injectable() class DB extends PrismaClient implements OnModuleDestroy {async onModuleDestroy(){await this.$disconnect();}}
 @Injectable() class AuthGuard implements CanActivate {
- constructor(@Inject(JwtService) private jwt:JwtService){}
- async canActivate(ctx:ExecutionContext){const req=ctx.switchToHttp().getRequest<AuthReq>();const token=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];if(!token)throw new UnauthorizedException();try{const claims=await this.jwt.verifyAsync(token,{algorithms:["HS256"],issuer:"recurivo",audience:"recurivo-web"});if(typeof claims.sub!=="string")throw new Error();req.userId=claims.sub;return true;}catch{throw new UnauthorizedException("Invalid or expired session");}}
+ constructor(@Inject(JwtService) private jwt:JwtService,@Inject(DB) private db:DB){}
+ async canActivate(ctx:ExecutionContext){
+  const req=ctx.switchToHttp().getRequest<AuthReq>();const token=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];if(!token)throw new UnauthorizedException();
+  let claims;try{claims=await this.jwt.verifyAsync(token,{algorithms:["HS256"],issuer:"recurivo",audience:"recurivo-web"});if(typeof claims.sub!=="string")throw new Error();}catch{throw new UnauthorizedException("Invalid or expired session");}
+  const user=await this.db.user.findUnique({where:{id:claims.sub},select:{sessionVersion:true}});
+  if(!user||!validSessionVersion(claims.ver,user.sessionVersion))throw new UnauthorizedException("Invalid or expired session");
+  req.userId=claims.sub;req.sessionVersion=user.sessionVersion;return true;
+ }
 }
 @Controller("auth") @Throttle({default:{limit:8,ttl:60000}})
 class AuthController{
  constructor(@Inject(DB) private db:DB,@Inject(JwtService) private jwt:JwtService){}
- private async token(user:{id:string;name:string;email:string;legalVersion?:string|null}){return {token:await this.jwt.signAsync({sub:user.id}),user:{id:user.id,name:user.name,email:user.email,legalVersion:user.legalVersion}};}
+ private async token(user:Parameters<typeof publicUser>[0]&{sessionVersion:number}){return {token:await this.jwt.signAsync({sub:user.id,ver:user.sessionVersion}),user:publicUser(user)};}
  @Post("register") async register(@Body() raw:unknown){const {name,email,password,legalVersion}=parse(registerSchema,raw);try{const u=await this.db.user.create({data:{name,email,passwordHash:await hashPassword(password),...(legalVersion?{legalVersion,legalAcceptedAt:new Date()}: {})}});return this.token(u);}catch(e){if(e instanceof Prisma.PrismaClientKnownRequestError&&e.code==="P2002")throw new ConflictException("Account already exists");throw e;}}
  @Post("login") async login(@Body() raw:unknown){const {email,password}=parse(authSchema,raw);const u=await this.db.user.findUnique({where:{email}});if(!u?.passwordHash||!await verifyPassword(password,u.passwordHash))throw new UnauthorizedException("Invalid credentials");return this.token(u);}
- @Post("google") async google(@Body() raw:unknown){const {credential,legalVersion}=parse(z.object({credential:z.string().min(20).max(10000),legalVersion:z.literal(LEGAL_VERSION).optional()}).strict(),raw);const audience=process.env.GOOGLE_CLIENT_ID;if(!audience)throw new ServiceUnavailableException("Google sign-in not configured");let p;try{p=(await new OAuth2Client(audience).verifyIdToken({idToken:credential,audience})).getPayload();}catch{throw new UnauthorizedException("Invalid Google credential");}if(!p?.email||!p.email_verified||!p.sub)throw new UnauthorizedException("Verified Google email required");const existing=await this.db.user.findUnique({where:{googleSub:p.sub,...(legalVersion?{legalVersion,legalAcceptedAt:new Date()}: {})}});if(existing)return this.token(legalVersion&&existing.legalVersion!==legalVersion?await this.db.user.update({where:{id:existing.id},data:{legalVersion,legalAcceptedAt:new Date()}}):existing);const email=p.email.toLowerCase();if(await this.db.user.findUnique({where:{email}}))throw new ConflictException("Existing account: use your original sign-in method");try{return this.token(await this.db.user.create({data:{email,name:p.name||email,googleSub:p.sub,...(legalVersion?{legalVersion,legalAcceptedAt:new Date()}: {})}}));}catch(e){if(e instanceof Prisma.PrismaClientKnownRequestError&&e.code==="P2002")throw new ConflictException("Account already exists");throw e;}}
- @Get("me") @UseGuards(AuthGuard) async me(@Req() req:AuthReq){const u=await this.db.user.findUnique({where:{id:req.userId},select:{id:true,name:true,email:true,legalVersion:true}});if(!u)throw new UnauthorizedException();return u;}
+ @Post("google") async google(@Body() raw:unknown){const {credential,legalVersion}=parse(z.object({credential:z.string().min(20).max(10000),legalVersion:z.literal(LEGAL_VERSION).optional()}).strict(),raw);const audience=process.env.GOOGLE_CLIENT_ID;if(!audience)throw new ServiceUnavailableException("Google sign-in not configured");let p;try{p=(await new OAuth2Client(audience).verifyIdToken({idToken:credential,audience})).getPayload();}catch{throw new UnauthorizedException("Invalid Google credential");}if(!p?.email||!p.email_verified||!p.sub)throw new UnauthorizedException("Verified Google email required");const existing=await this.db.user.findUnique({where:{googleSub:p.sub}});if(existing)return this.token(legalVersion&&existing.legalVersion!==legalVersion?await this.db.user.update({where:{id:existing.id},data:{legalVersion,legalAcceptedAt:new Date()}}):existing);const email=p.email.toLowerCase();if(await this.db.user.findUnique({where:{email}}))throw new ConflictException("Existing account: use your original sign-in method");try{return this.token(await this.db.user.create({data:{email,name:p.name||email,googleSub:p.sub,...(legalVersion?{legalVersion,legalAcceptedAt:new Date()}: {})}}));}catch(e){if(e instanceof Prisma.PrismaClientKnownRequestError&&e.code==="P2002")throw new ConflictException("Account already exists");throw e;}}
+ @Get("me") @UseGuards(AuthGuard) async me(@Req() req:AuthReq){const u=await this.db.user.findUnique({where:{id:req.userId}});if(!u)throw new UnauthorizedException();return publicUser(u);}
+ @Post("password") @UseGuards(AuthGuard) async password(@Req() req:AuthReq,@Body() raw:unknown){
+  const d=parse(passwordChangeSchema,raw),u=await this.db.user.findUnique({where:{id:req.userId}});
+  if(!u||u.sessionVersion!==req.sessionVersion)throw new UnauthorizedException();
+  if(!u.passwordHash)throw new BadRequestException("Password is managed by Google");
+  if(!await verifyPassword(d.currentPassword,u.passwordHash))throw new UnauthorizedException("Current password is incorrect");
+  const passwordHash=await hashPassword(d.newPassword);
+  const out=await this.db.user.updateMany({where:{id:u.id,sessionVersion:u.sessionVersion,passwordHash:u.passwordHash},data:{passwordHash,sessionVersion:{increment:1}}});
+  if(!out.count)throw new ConflictException("Account changed; sign in again");
+  return this.token({...u,passwordHash,sessionVersion:u.sessionVersion+1});
+ }
+ @Post("delete-challenge") @UseGuards(AuthGuard) async deleteChallenge(@Req() req:AuthReq){
+  const u=await this.db.user.findUnique({where:{id:req.userId},select:{googleSub:true}});
+  if(!u?.googleSub)throw new BadRequestException("Google verification is unavailable for this account");
+  const nonce=randomBytes(24).toString("hex");
+  const challenge=await this.jwt.signAsync({sub:req.userId,ver:req.sessionVersion,nonce},{audience:"recurivo-account-delete",expiresIn:"5m"});
+  return {nonce,challenge};
+ }
+ @Delete("me") @UseGuards(AuthGuard) async deleteMe(@Req() req:AuthReq,@Body() raw:unknown){
+  const d=parse(deleteAccountSchema,raw),u=await this.db.user.findUnique({where:{id:req.userId}});
+  if(!u||u.sessionVersion!==req.sessionVersion)throw new UnauthorizedException();
+  if(d.method==="password"){
+   if(!u.passwordHash||!await verifyPassword(d.password,u.passwordHash))throw new UnauthorizedException("Current password is incorrect");
+  }else{
+   const audience=process.env.GOOGLE_CLIENT_ID;if(!audience||!u.googleSub)throw new BadRequestException("Google verification is unavailable for this account");
+   try{
+    const c=await this.jwt.verifyAsync(d.challenge,{algorithms:["HS256"],issuer:"recurivo",audience:"recurivo-account-delete"});
+    if(c.sub!==u.id||c.ver!==u.sessionVersion)throw new Error();
+    const p=(await new OAuth2Client(audience).verifyIdToken({idToken:d.credential,audience})).getPayload();
+    if(!validGoogleDeletionIdentity(p,u.googleSub,c.nonce))throw new Error();
+   }catch{throw new UnauthorizedException("Google verification failed or expired");}
+  }
+  // Foreign keys cascade to every subscription, charge and payment method; no soft-delete record.
+  const out=await this.db.user.deleteMany({where:{id:u.id,sessionVersion:u.sessionVersion}});
+  if(!out.count)throw new ConflictException("Account changed; sign in again");
+  return {ok:true};
+ }
  @Post("consent") @UseGuards(AuthGuard) async consent(@Req() req:AuthReq,@Body() raw:unknown){const {version}=parse(z.object({version:z.literal(LEGAL_VERSION),accepted:z.literal(true)}).strict(),raw);const u=await this.db.user.updateMany({where:{id:req.userId},data:{legalVersion:version,legalAcceptedAt:new Date()}});if(!u.count)throw new UnauthorizedException();return {legalVersion:version};}
 }
 @ApiBearerAuth() @UseGuards(AuthGuard) @Controller("subscriptions")
