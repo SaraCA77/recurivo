@@ -1,3 +1,4 @@
+import {AuthorCredit} from "./AuthorCredit";
 import {useState,type FormEvent} from "react";
 import {ArrowLeft,CheckCircle2,LockKeyhole,Mail,Globe} from "lucide-react";
 type Lang="es"|"en";
@@ -33,5 +34,5 @@ export function PasswordRecovery({lang,setLang,initialStep,request,onBack,onComp
  <button className="primary wide" disabled={busy}>{busy?tr("Procesando…","Processing…"):step==="request"?tr("Enviar código","Send code"):tr("Cambiar contraseña","Change password")}</button></form>
  <button type="button" className="ghost wide" disabled={busy} onClick={()=>{setStep(step==="request"?"code":"request");setError("");setSent(false)}}>{step==="request"?tr("Ya tengo un código","I already have a code"):tr("Solicitar otro código","Request another code")}</button>
  <p className="recovery-note">{tr("Si creaste la cuenta con Google, administra la contraseña desde tu cuenta de Google.","If you registered with Google, manage your password through your Google account.")}</p><button type="button" className="ghost wide" disabled={busy} onClick={onBack}><ArrowLeft size={16}/>{tr("Volver al inicio de sesión","Back to sign-in")}</button></>}
- </section></main>
+ </section><AuthorCredit/></main>
 }

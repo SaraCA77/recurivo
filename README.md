@@ -1,53 +1,208 @@
+<div align="center">
+
+<img src="apps/web/public/recurivo-mark.svg" alt="Recurivo" width="84">
+
 # Recurivo
-**Mi Engineering Lab** · Subscription control, payment references and charge reconciliation.
 
-Recurivo helps people track recurring expenses, renewal dates and unexpectedly high charges. The first MVP supports manual subscriptions and payment references, a calendar, a multi-currency dashboard, charge history and in-app alerts. The app has Spanish and English UI and light/dark themes. A temporary demo is available without an account.
+**Gestión inteligente de suscripciones · Smart subscription tracking**
 
-## Run locally
-Requirements: Node.js 22+, npm, Docker (local PostgreSQL).
-```sh
+*Cada pago, bajo control. / Every payment, under control.*
+
+[Aplicación beta](https://recurivo.vercel.app) · [Documentación legal](https://recurivo.vercel.app/legal.html) · [Roadmap](docs/ROADMAP.md) · [Seguridad](SECURITY.md)
+
+**Mi Engineering Lab — desarrollado por [Sara Camacho](https://github.com/SaraCA77)**
+
+</div>
+
+## Qué es Recurivo
+
+Recurivo centraliza las suscripciones y los pagos recurrentes para saber qué pagas, cuándo, en qué moneda y cuánto corresponde realmente a tu presupuesto. Es un proyecto de portafolio en beta, en español e inglés, con temas claro/oscuro y diseño adaptable a dispositivos móviles.
+
+### Funcionalidades disponibles
+
+- Registro e inicio de sesión con correo y contraseña o Google; perfil, cambio de contraseña y eliminación de cuenta.
+- Recuperación de contraseña por código temporal y correo de bienvenida a nuevas cuentas vía Brevo.
+- Suscripciones manuales: nombre, plan, categoría, proveedor, valor, moneda, frecuencia, próxima renovación y estado.
+- Métodos de pago con etiqueta, tipo, billetera virtual y últimos cuatro dígitos opcionales; nunca se solicitan tarjetas completas, CVV ni vencimiento.
+- Resumen por moneda, calendario, historial de cobros, alertas en la aplicación y paginación en el dashboard.
+- Suscripciones compartidas: titular o participante, número de personas, aporte individual y costo real estimado.
+- Importación opcional desde Gmail, búsqueda de recibos y facturas, reconocimiento de proveedores y sugerencias editables.
+- Importación desde imagen o cámara mediante OCR en el navegador; fecha y moneda inferidas se verifican antes de guardar.
+- Sugerencias de ahorro mediante reglas sobre categorías y registros del usuario.
+- Demo sin cuenta con datos ficticios; los cambios no se guardan de forma persistente.
+
+No tenemos conexión bancaria, no efectuamos pagos ni cancelamos suscripciones externas. Los importes y alertas son estimaciones; registrar una factura no significa que un banco haya confirmado el pago.
+
+## Arquitectura
+
+```mermaid
+flowchart LR
+    U[Usuario web / móvil] --> W[React + Vite · Vercel]
+    W --> A[NestJS REST API · Railway]
+    A --> P[(PostgreSQL · Neon)]
+    A --> B[Brevo · Correos transaccionales]
+    W --> G[Google Identity Services]
+    W --> M[Gmail API · permiso opcional]
+    W --> O[Tesseract OCR · local en navegador]
+```
+
+| Componente | Tecnología |
+|---|---|
+| Frontend | React 19, TypeScript, Vite, Lucide, CSS |
+| Backend | NestJS 11, TypeScript, JWT, Zod, Helmet, throttling |
+| Persistencia | PostgreSQL, Prisma ORM, migraciones SQL |
+| Identidad | Google Identity Services y contraseña local con scrypt |
+| Correo | Brevo Transactional Email API |
+| OCR | Tesseract.js, modelos español e inglés servidos desde la app |
+| Infraestructura | Vercel (web), Railway (API), Neon (base de datos) |
+| Calidad | Pruebas automatizadas de API, funciones del cliente y GitHub Actions |
+
+### Estructura del monorepo
+
+```text
+recurivo/
+├── apps/
+│   ├── api/        # NestJS, autenticación, API REST, Prisma, correo
+│   └── web/        # React, dashboard, OCR, Gmail, perfil, ajustes
+├── docs/           # Documentación y roadmap
+├── scripts/        # Auditoría básica de secretos
+├── .github/        # CI
+├── .env.example    # Variables de ejemplo, sin credenciales reales
+└── docker-compose.yml
+```
+
+## Desarrollo local
+
+Requisitos: Node.js 22+, npm, Docker y Docker Compose, Git.
+
+```bash
+git clone https://github.com/SaraCA77/recurivo.git
+cd recurivo
 npm ci
 docker compose up -d
 cp .env.example apps/api/.env
 cp apps/web/.env.example apps/web/.env
-# Set JWT_SECRET to a unique random string (e.g. openssl rand -hex 32).
+# Genera un JWT_SECRET local único y guárdalo solo en apps/api/.env:
+openssl rand -hex 32
+npm run db:generate
 npm run db:migrate
 npm run dev:api
-# In a second terminal:
+# En otra terminal:
 npm run dev:web
 ```
-Web: http://localhost:5173. API: http://localhost:3000/api. Swagger: http://localhost:3000/docs (development only).
 
-## Architecture
-- React + Vite frontend; NestJS API; Prisma + PostgreSQL 17.
-- Every subscription and payment method query is scoped to the authenticated user.
-- Passwords are salted with scrypt; short-lived signed sessions are kept in tab-scoped sessionStorage to survive reloads; they are cleared at sign-out; no passwords, complete card numbers or CVVs are stored in plaintext.
-- PostgreSQL Decimal for monetary data; currencies are never added together. Dashboard values are estimates, not confirmed payments.
-- Optional Google Identity Services: configure matching GOOGLE_CLIENT_ID and VITE_GOOGLE_CLIENT_ID, including authorized JavaScript origins.
-- API credentials remain on Railway, not in Vercel/frontend.
+- Web: http://localhost:5173
+- API: http://localhost:3000/api
+- Swagger: http://localhost:3000/docs (solo desarrollo)
+- Healthcheck: http://localhost:3000/api/health
 
-## Deployment
-Vercel: root `apps/web`, Vite, `VITE_API_URL` pointing to the Railway API's /api prefix.
-Railway: root repository, build `npm run build -w apps/api`, pre-deploy `npm run db:migrate`, start `npm run start -w apps/api`. Set DATABASE_URL, DIRECT_URL, JWT_SECRET, WEB_ORIGIN, PORT. Health: /api/health.
-Neon: pooled database URI for requests and direct URI for migrations. Do not run migrations on a shared database without reviewing the migration.
+El modo demo y la autenticación por correo funcionan sin Google. La recuperación requiere una API key y remitente válidos de Brevo. OAuth requiere un cliente de aplicación web propio.
 
-## Status
-First MVP, not a production-ready financial or banking platform. Email verification, recovery, Brevo delivery, recurring date advancement, PDF import, background email synchronization, advanced duplicate detection and automated background jobs are planned. No bank-account access. Gmail beta requests separate read-only consent and scans up to 200 matching messages from the last 365 days, with dedicated Apple, GoDaddy and Hostinger queries and product-level extraction in the browser. Invoices without clear recurrence are flagged for review. Only user-reviewed subscription fields are sent to the API; neither Gmail access tokens nor email contents are persisted. Gmail API must be enabled, the JavaScript origin authorized, and test users enrolled in Google Auth Platform. Public rollout requires Google restricted-scope verification as applicable. Google sign-in requires credentials; accounts created with a password do not automatically link to Google. A charge reported or invoiced is not equivalent to bank confirmation.
+## Variables de entorno
 
-## Quality
-```sh
+Los valores reales de producción se administran en Railway y Vercel. **Nunca** subas archivos .env, contraseñas, conexiones privadas, claves o tokens al repositorio. Los valores de los archivos .env.example son ejemplos de desarrollo.
+
+### Backend (Railway)
+
+| Variable | Propósito | Clasificación |
+|---|---|---|
+| DATABASE_URL | PostgreSQL, conexión con pool | Secreto |
+| DIRECT_URL | PostgreSQL, conexión directa para migraciones | Secreto |
+| JWT_SECRET | Firma de JWT, aleatorio de mínimo 32 caracteres | Secreto |
+| GOOGLE_CLIENT_ID | Identificador OAuth de aplicación web | Público |
+| WEB_ORIGIN | Orígenes web autorizados por CORS | Configuración |
+| PORT | Puerto HTTP (Railway puede asignarlo) | Configuración |
+| NODE_ENV | Entorno de ejecución | Configuración |
+| BREVO_API_KEY | Clave de correo transaccional con permisos restringidos | Secreto |
+| BREVO_FROM_EMAIL | Remitente verificado | Configuración de contacto |
+
+### Frontend (Vercel)
+
+| Variable | Propósito |
+|---|---|
+| VITE_API_URL | URL pública de la API, incluyendo /api |
+| VITE_GOOGLE_CLIENT_ID | Mismo identificador público de OAuth del backend |
+
+Toda variable VITE_ acaba expuesta al navegador. No uses Vercel para almacenar secretos del backend.
+
+## Autenticación e integraciones
+
+### Google
+
+1. Crea el cliente de aplicación web en Google Auth Platform, configura marca, público y consentimiento.
+2. Autoriza el origen web de desarrollo o producción correspondiente.
+3. Para producción, autoriza exactamente `https://recurivo.vercel.app/api/auth/google/callback` como URI de redirección. La redirección de iOS usa una cookie temporal HttpOnly/Secure y validación CSRF; Vercel reenvía los endpoints correspondientes a Railway.
+4. Configura los mismos identificadores públicos de cliente en ambos servicios.
+5. La importación de Gmail requiere habilitar Gmail API y solicitar por separado el permiso restringido `gmail.readonly`. Durante las pruebas, añade los usuarios de prueba. Un lanzamiento público de esta función requiere atender los requisitos de verificación de Google que resulten aplicables.
+
+El inicio de sesión con Google y el acceso a Gmail son independientes. No se vinculan automáticamente cuentas locales y cuentas Google que compartan correo. Las cuentas exclusivamente Google gestionan su contraseña con Google.
+
+### Importaciones y datos
+
+Gmail busca hasta 200 mensajes coincidentes de los últimos 365 días con consultas específicas para facturas, Apple, GoDaddy, Hostinger y otros proveedores. La extracción ocurre en el navegador; solo se envían los campos que la persona revisa y confirma. No se guardan los tokens de Gmail ni el contenido de los correos en la base de datos.
+
+El OCR se ejecuta localmente en el navegador; las imágenes no se envían al backend para el reconocimiento. Los resultados pueden ser incompletos o incorrectos y requieren confirmación. Las capturas de cámara dependen de los permisos y compatibilidad del navegador.
+
+### Brevo
+
+Verifica un remitente y, preferiblemente, autentica el dominio. Usa una API key restringida a correo transaccional: no se requieren permisos de campañas ni SMS. Configura las IP autorizadas según la infraestructura real y revisa las condiciones de entrega del proveedor; un despliegue exitoso no garantiza que un correo llegue.
+
+- Las nuevas cuentas reciben bienvenida beta en español o inglés; el envío es best effort y no impide crear la cuenta si falla.
+- La recuperación devuelve una respuesta genérica que no revela si una dirección está registrada; solo las cuentas con contraseña son elegibles.
+- Códigos de recuperación de 16 caracteres hexadecimales, almacenados como digest SHA-256, con caducidad de 20 minutos, cooldown persistente de dos minutos y un solo uso. Cambiar la contraseña invalida las sesiones y los códigos anteriores.
+- Los códigos no se incluyen en la URL del correo. No se registran códigos ni claves en logs de aplicación.
+- La entrega debe comprobarse en los logs transaccionales de Brevo con una cuenta de prueba.
+
+## API principal
+
+| Método y ruta (prefijo /api) | Uso |
+|---|---|
+| GET /health | Estado del servicio |
+| POST /auth/register · /auth/login · /auth/google | Autenticación |
+| POST /auth/google/callback · /auth/google/complete | Retorno de Google en móvil |
+| GET /auth/me · POST /auth/password | Perfil y contraseña |
+| GET /auth/recovery-status | Presencia de configuración Brevo (no prueba de entrega) |
+| POST /auth/forgot-password · /auth/reset-password | Recuperación |
+| POST /auth/delete-challenge · DELETE /auth/me | Eliminación de cuenta con verificación |
+| POST /auth/consent | Aceptación versionada |
+| GET/POST /subscriptions · PUT/DELETE /subscriptions/:id | Suscripciones |
+| POST /subscriptions/:id/charges | Registrar cobro |
+| GET/POST /payment-methods · DELETE /payment-methods/:id | Métodos de pago |
+
+Las rutas privadas requieren un token Bearer válido. Todas las consultas de suscripciones y métodos se limitan al usuario autenticado. La API usa validación de entradas y PostgreSQL Decimal para datos monetarios; no suma monedas diferentes.
+
+## Despliegue
+
+- **Vercel:** raíz `apps/web`, framework Vite, variables VITE_. El archivo vercel.json contiene rewrites limitados al retorno de Google. Dominio público: [recurivo.vercel.app](https://recurivo.vercel.app).
+- **Railway:** raíz del monorepo. Build: `npm run build -w apps/api`. Pre-deploy: `npm run db:migrate`. Start: `npm run start -w apps/api`. Healthcheck: `/api/health`.
+- **Neon:** URL pooled para consultas y URL directa para migraciones. Revisar la migración y la base de destino antes de aplicarla.
+- **CI:** instalación reproducible, pruebas y build; auditoría básica de patrones de secretos del historial disponible.
+
+## Pruebas y seguridad
+
+```bash
 npm test
 npm run build
+node scripts/check-secrets.mjs --history
 ```
 
-### Transactional email (Brevo)
+Las pruebas cubren validaciones, contraseñas, recuperación, autorización de Google, extracción de Gmail e imágenes, costos compartidos y paginación. La auditoría de secretos es una defensa adicional basada en patrones, no una garantía de ausencia absoluta de datos sensibles. Revisa archivos binarios, documentación, configuración del hosting, permisos, ramas y repositorios externos antes de publicar. Consulta [SECURITY.md](SECURITY.md).
 
-Set `BREVO_API_KEY` and `BREVO_FROM_EMAIL` in the **Railway API service** (never in Vercel or the repo). The sender must be verified in Brevo; an authenticated sending domain is recommended. Use a least-privilege API key for transactional email. The API sends localized HTML and plain-text messages using the Recurivo logo and palette, without a separate mail service.
+## Estado y próximos pasos
 
-- New email/password and Google accounts receive a beta welcome email; existing accounts are not re-sent welcome mail. Delivery is best effort and does not block successful signup.
-- `POST /api/auth/forgot-password`: generic response for all addresses; only password accounts get a 16-hex-character code. A DB-backed two-minute cooldown and endpoint throttling limit requests. Codes are stored as SHA-256 digests, expire after 20 minutes, and are replaced on new issuance. If mail is not configured, requests return 503.
-- `POST /api/auth/reset-password`: validates the code and new password (12–128 characters), atomically consumes the code and revokes all sessions by incrementing sessionVersion. Password changes also invalidate outstanding codes. Codes do not appear in URL links.
-- `GET /api/auth/recovery-status` indicates whether the two Brevo environment variables are present (not a provider connectivity check).
-- Test real delivery with a separate beta account after verifying the sender and API settings. Check Brevo transactional logs for delivery failures. Never log API keys, passwords, or reset codes in application logs.
+Recurivo está en beta. Están pendientes la verificación inicial del correo local, envío programado de recordatorios, avance automático de renovaciones, importación de PDFs, integración con Outlook, sincronización en segundo plano, deduplicación avanzada y mayor cobertura de integración. Las sugerencias y datos importados deben ser revisados por el usuario. Consulta [docs/ROADMAP.md](docs/ROADMAP.md).
 
-The Prisma migration is additive; Railway's existing pre-deploy command runs it automatically.
+No se ofrece asesoría financiera ni se garantiza la disponibilidad de proveedores externos.
+
+## English overview
+
+Recurivo is a bilingual subscription manager built with React, NestJS and PostgreSQL. It tracks upcoming charges, shared costs, payment references and optional browser-based Gmail/image imports. Google sign-in and email/password authentication are supported, including Brevo welcome and recovery messages. It is a beta portfolio project, not a banking or payment-processing platform. Follow the development, environment and deployment instructions above.
+
+## Autora
+
+**Sara Camacho Albarracín** · Mi Engineering Lab
+
+- [GitHub — SaraCA77](https://github.com/SaraCA77)
+- [LinkedIn — Sara Camacho Albarracín](https://www.linkedin.com/in/sara-camacho-albarracin-b267b915a/)
+
+© 2026 Recurivo · Copyright by Sara Camacho. Esta atribución no concede una licencia de uso del código.

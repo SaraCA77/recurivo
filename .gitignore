@@ -8,3 +8,18 @@ coverage/
 *.log
 
 **/dist-test/
+
+# Credenciales, archivos de autenticación y datos locales privados
+.envrc
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+credentials*.json
+service-account*.json
+client_secret*.json
+*.dump
+*.sqlite
+*.sqlite3
+.npmrc.local

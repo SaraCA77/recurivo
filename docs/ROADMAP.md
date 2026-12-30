@@ -1,6 +1,18 @@
 # Roadmap
-1. Manual tracking / payment references / charge reporting with per-currency analytics.
-2. Account verification and password reset with a Brevo provider and verified sender domain, scheduled reminders and date advancement; production hardening and integration tests.
-3. User-selected receipt uploads and forwarded invoices, parser with suggested records and approval; file limits, retention and malware protection.
-4. Optional Outlook Mail.Read and Gmail read-only authorization, minimal access, encrypted token storage, restricted-scope review where applicable, revoke/delete data and reconcile candidate charges.
-5. Additional projects reuse the auth, validation, CI and deployment patterns.
+
+## Disponible en beta
+
+- Gestión de suscripciones, costos por moneda, métodos de pago, historial de cobros y calendario.
+- Google y cuenta local; perfil, recuperación de contraseña y eliminación de cuenta.
+- Bienvenida beta vía Brevo, Gmail opcional, OCR local y suscripciones compartidas.
+- Sugerencias de ahorro basadas en reglas, demo, ES/EN y temas.
+
+## Próximos incrementos
+
+- Verificación inicial de correo y validación de entregabilidad transaccional.
+- Avance automático de fechas de renovación y recordatorios programados.
+- Mejorar importación de facturas y deduplicación; soporte de PDF.
+- Evaluar Outlook Mail.Read y sincronización explícitamente autorizada; revisar verificación y retención de datos.
+- Ampliar pruebas de integración y seguridad, accesibilidad y monitoreo.
+
+La disponibilidad depende de los requisitos de verificación de servicios externos y del presupuesto; no hay fechas comprometidas.
