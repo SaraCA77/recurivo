@@ -1,0 +1,14 @@
+{
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        {"key": "Cross-Origin-Opener-Policy", "value": "same-origin-allow-popups"}
+      ]
+    }
+  ],
+  "rewrites": [
+    {"source": "/api/auth/google/callback", "destination": "https://recurivo-api-production.up.railway.app/api/auth/google/callback"},
+    {"source": "/api/auth/google/complete", "destination": "https://recurivo-api-production.up.railway.app/api/auth/google/complete"}
+  ]
+}

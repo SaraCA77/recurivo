@@ -1,7 +1,7 @@
 import "reflect-metadata";
 import "dotenv/config";
 import { NestFactory, APP_GUARD } from "@nestjs/core";
-import { Module, Inject, Controller, Get, Post, Put, Delete, Body, Param, Req, Injectable, CanActivate, ExecutionContext, UseGuards, BadRequestException, UnauthorizedException, ConflictException, NotFoundException, ServiceUnavailableException, OnModuleDestroy } from "@nestjs/common";
+import { Module, Inject, Controller, Get, Post, Put, Delete, Body, Param, Req, Res, Injectable, CanActivate, ExecutionContext, UseGuards, BadRequestException, UnauthorizedException, ConflictException, NotFoundException, ServiceUnavailableException, OnModuleDestroy } from "@nestjs/common";
 import { JwtModule, JwtService } from "@nestjs/jwt";
 import { ThrottlerModule, ThrottlerGuard, Throttle } from "@nestjs/throttler";
 import { SwaggerModule, DocumentBuilder, ApiBearerAuth } from "@nestjs/swagger";
@@ -11,8 +11,9 @@ import helmet from "helmet";
 import { z } from "zod";
 import {randomBytes} from "node:crypto";
 import {passwordChangeSchema,deleteAccountSchema,publicUser,validSessionVersion,validGoogleDeletionIdentity} from "./account";
-import type { Request } from "express";
+import type { Request, Response } from "express";
 import { authSchema,registerSchema,subscriptionSchema,methodSchema,chargeSchema,expectedCharge,LEGAL_VERSION } from "./domain";
+import {GOOGLE_WEB_ORIGIN,GOOGLE_HANDOFF_COOKIE,GOOGLE_HANDOFF_AUDIENCE,GOOGLE_HANDOFF_OPTIONS,readCookie,validGoogleCsrf} from "./google-return";
 import { hashPassword,verifyPassword,requiredSecret } from "./security";
 type AuthReq=Request & {userId:string;sessionVersion:number};
 function parse<S extends z.ZodTypeAny>(schema:S,body:unknown):z.output<S>{const r=schema.safeParse(body);if(!r.success)throw new BadRequestException(r.error.issues.map(i=>i.path.join(".")+": "+i.message));return r.data;}
@@ -33,7 +34,32 @@ class AuthController{
  private async token(user:Parameters<typeof publicUser>[0]&{sessionVersion:number}){return {token:await this.jwt.signAsync({sub:user.id,ver:user.sessionVersion}),user:publicUser(user)};}
  @Post("register") async register(@Body() raw:unknown){const {name,email,password,legalVersion}=parse(registerSchema,raw);try{const u=await this.db.user.create({data:{name,email,passwordHash:await hashPassword(password),...(legalVersion?{legalVersion,legalAcceptedAt:new Date()}: {})}});return this.token(u);}catch(e){if(e instanceof Prisma.PrismaClientKnownRequestError&&e.code==="P2002")throw new ConflictException("Account already exists");throw e;}}
  @Post("login") async login(@Body() raw:unknown){const {email,password}=parse(authSchema,raw);const u=await this.db.user.findUnique({where:{email}});if(!u?.passwordHash||!await verifyPassword(password,u.passwordHash))throw new UnauthorizedException("Invalid credentials");return this.token(u);}
- @Post("google") async google(@Body() raw:unknown){const {credential,legalVersion}=parse(z.object({credential:z.string().min(20).max(10000),legalVersion:z.literal(LEGAL_VERSION).optional()}).strict(),raw);const audience=process.env.GOOGLE_CLIENT_ID;if(!audience)throw new ServiceUnavailableException("Google sign-in not configured");let p;try{p=(await new OAuth2Client(audience).verifyIdToken({idToken:credential,audience})).getPayload();}catch{throw new UnauthorizedException("Invalid Google credential");}if(!p?.email||!p.email_verified||!p.sub)throw new UnauthorizedException("Verified Google email required");const existing=await this.db.user.findUnique({where:{googleSub:p.sub}});if(existing)return this.token(legalVersion&&existing.legalVersion!==legalVersion?await this.db.user.update({where:{id:existing.id},data:{legalVersion,legalAcceptedAt:new Date()}}):existing);const email=p.email.toLowerCase();if(await this.db.user.findUnique({where:{email}}))throw new ConflictException("Existing account: use your original sign-in method");try{return this.token(await this.db.user.create({data:{email,name:p.name||email,googleSub:p.sub,...(legalVersion?{legalVersion,legalAcceptedAt:new Date()}: {})}}));}catch(e){if(e instanceof Prisma.PrismaClientKnownRequestError&&e.code==="P2002")throw new ConflictException("Account already exists");throw e;}}
+ private async googleUser(credential:string,legalVersion?:typeof LEGAL_VERSION){const audience=process.env.GOOGLE_CLIENT_ID;if(!audience)throw new ServiceUnavailableException("Google sign-in not configured");let p;try{p=(await new OAuth2Client(audience).verifyIdToken({idToken:credential,audience})).getPayload();}catch{throw new UnauthorizedException("Invalid Google credential");}if(!p?.email||!p.email_verified||!p.sub)throw new UnauthorizedException("Verified Google email required");const existing=await this.db.user.findUnique({where:{googleSub:p.sub}});if(existing)return legalVersion&&existing.legalVersion!==legalVersion?await this.db.user.update({where:{id:existing.id},data:{legalVersion,legalAcceptedAt:new Date()}}):existing;const email=p.email.toLowerCase();if(await this.db.user.findUnique({where:{email}}))throw new ConflictException("Existing account: use your original sign-in method");try{return await this.db.user.create({data:{email,name:p.name||email,googleSub:p.sub,...(legalVersion?{legalVersion,legalAcceptedAt:new Date()}: {})}});}catch(e){if(e instanceof Prisma.PrismaClientKnownRequestError&&e.code==="P2002")throw new ConflictException("Account already exists");throw e;}}
+ @Post("google") async google(@Body() raw:unknown){const {credential,legalVersion}=parse(z.object({credential:z.string().min(20).max(10000),legalVersion:z.literal(LEGAL_VERSION).optional()}).strict(),raw);return this.token(await this.googleUser(credential,legalVersion));}
+ // Google Identity Services POSTs the ID credential to the first-party login URI.
+ @Post("google/callback") async googleCallback(@Body() raw:unknown,@Req() req:Request,@Res() res:Response){
+  res.set("Cache-Control","no-store");
+  const d=z.object({credential:z.string().min(20).max(10000),g_csrf_token:z.string().min(1).max(512)}).safeParse(raw);
+  if(!d.success||!validGoogleCsrf(req.headers.cookie,d.data.g_csrf_token))return res.redirect(303,GOOGLE_WEB_ORIGIN+"/?google=invalid");
+  try{
+   const u=await this.googleUser(d.data.credential);
+   const handoff=await this.jwt.signAsync({sub:u.id,ver:u.sessionVersion},{audience:GOOGLE_HANDOFF_AUDIENCE,expiresIn:"2m"});
+   res.cookie(GOOGLE_HANDOFF_COOKIE,handoff,{...GOOGLE_HANDOFF_OPTIONS,maxAge:120000});
+   return res.redirect(303,GOOGLE_WEB_ORIGIN+"/?google=return");
+  }catch(e){return res.redirect(303,GOOGLE_WEB_ORIGIN+"/?google="+(e instanceof ConflictException?"conflict":e instanceof UnauthorizedException?"invalid":"error"));}
+ }
+ @Post("google/complete") async googleComplete(@Req() req:Request,@Res() res:Response){
+  res.set("Cache-Control","no-store");
+  if(req.get("origin")!==GOOGLE_WEB_ORIGIN)return res.status(403).json({message:"Invalid origin"});
+  const handoff=readCookie(req.headers.cookie,GOOGLE_HANDOFF_COOKIE);
+  if(!handoff)return res.status(401).json({message:"Google sign-in expired"});
+  let claims;try{claims=await this.jwt.verifyAsync(handoff,{algorithms:["HS256"],issuer:"recurivo",audience:GOOGLE_HANDOFF_AUDIENCE});if(typeof claims.sub!=="string")throw new Error()}catch{res.clearCookie(GOOGLE_HANDOFF_COOKIE,GOOGLE_HANDOFF_OPTIONS);return res.status(401).json({message:"Google sign-in expired"});}
+  const user=await this.db.user.findUnique({where:{id:claims.sub}});
+  if(!user||!validSessionVersion(claims.ver,user.sessionVersion)){res.clearCookie(GOOGLE_HANDOFF_COOKIE,GOOGLE_HANDOFF_OPTIONS);return res.status(401).json({message:"Google sign-in expired"});}
+  const response=await this.token(user);
+  res.clearCookie(GOOGLE_HANDOFF_COOKIE,GOOGLE_HANDOFF_OPTIONS);
+  return res.json(response);
+ }
  @Get("me") @UseGuards(AuthGuard) async me(@Req() req:AuthReq){const u=await this.db.user.findUnique({where:{id:req.userId}});if(!u)throw new UnauthorizedException();return publicUser(u);}
  @Post("password") @UseGuards(AuthGuard) async password(@Req() req:AuthReq,@Body() raw:unknown){
   const d=parse(passwordChangeSchema,raw),u=await this.db.user.findUnique({where:{id:req.userId}});
