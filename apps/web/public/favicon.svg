@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" fill="none">
+  <defs><linearGradient id="bg" x2="1" y2="1"><stop stop-color="#210B3E"/><stop offset="1" stop-color="#421477"/></linearGradient><linearGradient id="rec" x1="8" y1="20" x2="184" y2="142" gradientUnits="userSpaceOnUse"><stop stop-color="#8B5CF6"/><stop offset=".7" stop-color="#D946EF"/><stop offset="1" stop-color="#C026D3"/></linearGradient><linearGradient id="loop" x1="28" y1="70" x2="164" y2="218" gradientUnits="userSpaceOnUse"><stop stop-color="#D946EF"/><stop offset=".6" stop-color="#A044E7"/><stop offset="1" stop-color="#8B5CF6"/></linearGradient></defs>
+  <rect width="240" height="240" rx="53" fill="url(#bg)"/>
+  <g transform="translate(50 43) scale(.70)">
+    <path fill="url(#rec)" d="M10 78C3 64 3 48 8 35 16 14 35 4 58 4h83c30 0 53 23 53 53 0 21-10 38-26 54l-20 19 14 13-49 13 10-50 14 13 19-19c11-11 15-21 15-34 0-15-12-28-30-28H58c-18 0-29 12-29 27 0 3 0 6 1 9L10 86Z"/>
+    <path fill="url(#loop)" d="M119 91 102 108l-12-12c-11-11-27-13-39-6-13 7-21 20-21 35v48c0 12 6 21 16 22 9 1 15-4 22-11l12-12 16 17-16 16c-11 11-24 15-38 12C20 213 6 196 6 173v-49c0-23 13-44 33-55 22-12 49-8 65 9Z"/>
+    <path fill="url(#loop)" d="m59 113 17-17 95 96c6 6 15 5 20-2 5-8 2-18-5-25l-11-12 16-16 7 8c15 16 16 39 4 56-13 18-35 20-51 4Z" transform="translate(-10 0)"/>
+  </g>
+</svg>
