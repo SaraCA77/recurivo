@@ -232,19 +232,35 @@ function wait(ms:number,signal:AbortSignal):Promise<void>{
 }
 export async function scanGmail(token:string,signal:AbortSignal,onProgress?:(p:ScanProgress)=>void,limit:50|200=200):Promise<ScanResult>{
  const base="https://gmail.googleapis.com/gmail/v1/users/me";
+ const checkAbort=()=>{if(signal.aborted)throw new DOMException("Aborted","AbortError")};
  async function get<T>(path:string):Promise<T>{
   for(let attempt=0;;attempt++){
-   signal.throwIfAborted();
-   const res=await fetch(base+path,{headers:{Authorization:"Bearer "+token},signal,cache:"no-store"});
-   if(res.ok)return res.json();
-   // Only retain a sanitized internal classification. Never surface Google's raw response.
-   const body=await res.json().catch(()=>({})) as GmailErrorBody;
-   const code=classifyGmailError(res.status,body);
-   if((code==="GMAIL_RATE"||code==="GMAIL_TEMPORARY")&&attempt<3){
-    const header=res.headers.get("Retry-After");
-    const retryAfter=header?(Number.isFinite(Number(header))?Number(header)*1000:Date.parse(header)-Date.now()):0;
-    if(retryAfter>15000)throw new Error(code);
-    await wait(Math.max(1000*2**attempt+Math.random()*250,retryAfter||0),signal);
+   checkAbort();
+   const request=new AbortController();
+   const cancel=()=>request.abort();
+   signal.addEventListener("abort",cancel,{once:true});
+   let timedOut=false;
+   const timer=setTimeout(()=>{timedOut=true;request.abort()},20000);
+   let code="GMAIL_NETWORK",retryAfter=0;
+   try{
+    const res=await fetch(base+path,{headers:{Authorization:"Bearer "+token},signal:request.signal,cache:"no-store"});
+    if(res.ok){
+     try{return await res.json() as T}
+     catch(e){if(timedOut||request.signal.aborted||e instanceof TypeError)throw e;code="GMAIL_RESPONSE"}
+    }else{
+     // Never surface or log Google's raw response or mailbox contents.
+     const body=await res.json().catch(()=>({})) as GmailErrorBody;
+     code=classifyGmailError(res.status,body);
+     const header=res.headers.get("Retry-After");
+     retryAfter=header?(Number.isFinite(Number(header))?Number(header)*1000:Date.parse(header)-Date.now()):0;
+    }
+   }catch{
+    checkAbort();
+    code=timedOut?"GMAIL_TIMEOUT":"GMAIL_NETWORK";
+   }finally{clearTimeout(timer);signal.removeEventListener("abort",cancel)}
+   checkAbort();
+   if(["GMAIL_RATE","GMAIL_TEMPORARY","GMAIL_NETWORK","GMAIL_TIMEOUT","GMAIL_RESPONSE"].includes(code)&&attempt<3&&!(retryAfter>15000)){
+    await wait(Math.max(750*2**attempt+Math.random()*250,retryAfter||0),signal);
     continue;
    }
    throw new Error(code);
@@ -266,17 +282,20 @@ export async function scanGmail(token:string,signal:AbortSignal,onProgress?:(p:S
  // If Google refuses a request, don't keep hammering the mailbox.
  for(const {q,max} of queries){
   try{lists.push(await get("/messages?"+new URLSearchParams({q,maxResults:String(limit===50?max/4:max),fields:"messages(id),nextPageToken"})))}
-  catch(e){signal.throwIfAborted();warning=(e as Error).message;break}
+  catch(e){checkAbort();warning=(e as Error).message;break}
  }
  const ids=[...new Set(lists.flatMap(l=>(l.messages||[]).map(m=>m.id)))];
  // A rate or permission failure during search should not trigger more requests.
- if(warning)throw new Error(warning);
+ if(warning&&(!ids.length||!["GMAIL_NETWORK","GMAIL_TIMEOUT","GMAIL_RESPONSE","GMAIL_TEMPORARY"].includes(warning)))throw new Error(warning);
+ const searchWarning=warning;
+ warning=undefined;
+ let parseFailures=0;
  onProgress?.({stage:"read",scanned:0,total:ids.length});
  for(let i=0;i<ids.length;i+=2){
   const batch=await Promise.allSettled(ids.slice(i,i+2).map(id=>get<Message>("/messages/"+encodeURIComponent(id)+"?format=full")));
   for(const r of batch){
-   signal.throwIfAborted();
-   if(r.status==="fulfilled"){scanned++;candidates.push(...parseMessages(r.value));}
+   checkAbort();
+   if(r.status==="fulfilled"){scanned++;try{candidates.push(...parseMessages(r.value))}catch{skipped++;parseFailures++}}
    else {skipped++;const code=(r.reason as Error).message;if(code!=="GMAIL_NOT_FOUND")warning=code.startsWith("GMAIL_")?code:"GMAIL_ERROR";}
   }
   onProgress?.({stage:"read",scanned,total:ids.length});
@@ -284,6 +303,7 @@ export async function scanGmail(token:string,signal:AbortSignal,onProgress?:(p:S
   if(i+2<ids.length)await wait(150,signal);
  }
  if(warning&&!scanned)throw new Error(warning);
+ warning=warning||searchWarning||(parseFailures?"GMAIL_PARSE":undefined);
  const unique=new Map<string,Candidate>();
  for(const c of candidates.sort((a,b)=>b.date.localeCompare(a.date))){const k=c.name.toLowerCase()+"|"+c.currency;if(!unique.has(k)||(!unique.get(k)!.amount&&c.amount))unique.set(k,c);}
  const matches=[...unique.values()];

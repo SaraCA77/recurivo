@@ -136,3 +136,27 @@ test("Quick scan has a 50-message budget with provider searches",async()=>{
  try{await scanGmail("test",new AbortController().signal,undefined,50);assert.equal(calls.reduce((n,u)=>n+Number(u.searchParams.get("maxResults")),0),50)}
  finally{globalThis.fetch=prev}
 });
+
+test("Retry a browser network failure before continuing search",async()=>{
+ const prev=globalThis.fetch;let count=0;
+ globalThis.fetch=async()=>{if(++count===1)throw new TypeError("Load failed");return new Response(JSON.stringify({messages:[]}))};
+ try{const result=await scanGmail("test",new AbortController().signal);assert.equal(count,5);assert.equal(result.scanned,0)}
+ finally{globalThis.fetch=prev}
+});
+test("A failed message download preserves an earlier invoice and exposes sanitized network code",async()=>{
+ const prev=globalThis.fetch;let attempts=0;
+ globalThis.fetch=async(url)=>{
+  const u=new URL(url);
+  if(u.pathname.endsWith("/messages"))return new Response(JSON.stringify({messages:[{id:"first"},{id:"second"}]}));
+  if(u.pathname.endsWith("/first"))return new Response(JSON.stringify(invoice("Apple <no_reply@email.apple.com>","Your receipt from Apple","iCloud+\nMonthly\nUSD 3.99")));
+  attempts++;throw new TypeError("Load failed");
+ };
+ try{const result=await scanGmail("test",new AbortController().signal);assert.equal(attempts,4);assert.equal(result.scanned,1);assert.equal(result.warning,"GMAIL_NETWORK");assert.equal(result.candidates[0].name,"iCloud+")}
+ finally{globalThis.fetch=prev}
+});
+test("Cancellation does not retry a network failure",async()=>{
+ const prev=globalThis.fetch;const controller=new AbortController();let count=0;
+ globalThis.fetch=async()=>{count++;controller.abort();throw new TypeError("Load failed")};
+ try{await assert.rejects(scanGmail("test",controller.signal),{name:"AbortError"});assert.equal(count,1)}
+ finally{globalThis.fetch=prev}
+});
