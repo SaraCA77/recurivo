@@ -176,6 +176,10 @@ class InsightsController {
   const d=parse(savingSchema,raw);return this.db.savingsEntry.create({data:{...d,userId:r.userId}});
  }
  @Delete("savings/:id") async deleteSaving(@Req() r:AuthReq,@Param("id") id:string){const out=await this.db.savingsEntry.deleteMany({where:{id,userId:r.userId}});if(!out.count)throw new NotFoundException();return {ok:true};}
+ @Delete("shared/:id/:period") async deleteShared(@Req() r:AuthReq,@Param("id") id:string,@Param("period") period:string){
+  const day=parse(dateOnly,period);const out=await this.db.sharedPeriod.deleteMany({where:{subscriptionId:id,period:day,subscription:{userId:r.userId}}});
+  if(!out.count)throw new NotFoundException();return {ok:true};
+ }
  @Put("shared/:id") async shared(@Req() r:AuthReq,@Param("id") id:string,@Body() raw:unknown){
   const d=parse(periodSchema,raw),s=await this.own(r.userId,id);
   const old=await this.db.sharedPeriod.findUnique({where:{subscriptionId_period:{subscriptionId:id,period:d.period}}});

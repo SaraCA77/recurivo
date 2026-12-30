@@ -36,6 +36,7 @@ Recurivo centralizes subscriptions and recurring payments so you can understand 
 Recurivo has no bank connection, does not process payments and does not cancel external subscriptions. Amounts and alerts are estimates; recording an invoice does not establish that a bank has confirmed payment.
 
 **Recurivo Insights:** rule-based recommendations, comparison of invoiced or confirmed charges, monthly usage reviews, savings simulator, user-recorded actual savings, and shared contributions per billing date. Currencies remain separate; transfers are not verified and services are not canceled automatically.
+- Shared contributions: select a subscription with search and a billing cycle. Confirmations are independent per cycle; undo and save a contribution or delete only an incorrect period. History and participants are paginated.
 
 - Charge history: projects expected charges from the configured billing date (90 days ahead and up to 12 months overdue); edit amount, date and status. Expected amounts are not actual payments until invoiced or confirmed. Insights Price changes compares invoiced/confirmed records only. Shared contributions are accessible from their subscription.
 
@@ -179,6 +180,7 @@ Private routes require a valid Bearer token. All subscription and payment-refere
 
 | GET /insights | Account reviews, savings and shared periods |
 | PUT /insights/reviews/:id · PUT /insights/shared/:id | Save monthly review and date-specific contributions |
+| DELETE /insights/shared/:id/:period | Delete an owned contribution period |
 | POST /insights/savings · DELETE /insights/savings/:id | Create or delete user-confirmed savings |
 | PUT /subscriptions/:id/charges/scheduled/:day · PUT /subscriptions/:id/charges/:chargeId | Edit or confirm a scheduled or recorded charge |
 
