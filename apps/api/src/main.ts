@@ -10,7 +10,7 @@ import { OAuth2Client } from "google-auth-library";
 import helmet from "helmet";
 import { z } from "zod";
 import type { Request } from "express";
-import { authSchema,registerSchema,subscriptionSchema,methodSchema,chargeSchema } from "./domain";
+import { authSchema,registerSchema,subscriptionSchema,methodSchema,chargeSchema,expectedCharge } from "./domain";
 import { hashPassword,verifyPassword,requiredSecret } from "./security";
 type AuthReq=Request & {userId:string};
 function parse<S extends z.ZodTypeAny>(schema:S,body:unknown):z.output<S>{const r=schema.safeParse(body);if(!r.success)throw new BadRequestException(r.error.issues.map(i=>i.path.join(".")+": "+i.message));return r.data;}
@@ -36,7 +36,7 @@ class SubscriptionController{
  @Post() async create(@Req() r:AuthReq,@Body() raw:unknown){const d=parse(subscriptionSchema,raw);await this.method(r.userId,d.paymentMethodId);return this.db.subscription.create({data:{...d,nextCharge:new Date(d.nextCharge),manageUrl:d.manageUrl||null,userId:r.userId}});}
  @Put(":id") async update(@Req() r:AuthReq,@Param("id") id:string,@Body() raw:unknown){const d=parse(subscriptionSchema,raw);await this.method(r.userId,d.paymentMethodId);const out=await this.db.subscription.updateMany({where:{id,userId:r.userId},data:{...d,nextCharge:new Date(d.nextCharge),manageUrl:d.manageUrl||null,paymentMethodId:d.paymentMethodId||null}});if(!out.count)throw new NotFoundException();return {ok:true};}
  @Delete(":id") async remove(@Req() r:AuthReq,@Param("id") id:string){const out=await this.db.subscription.deleteMany({where:{id,userId:r.userId}});if(!out.count)throw new NotFoundException();return {ok:true};}
- @Post(":id/charges") async charge(@Req() r:AuthReq,@Param("id") id:string,@Body() raw:unknown){const d=parse(chargeSchema,raw);const sub=await this.db.subscription.findFirst({where:{id,userId:r.userId}});if(!sub)throw new NotFoundException();return this.db.charge.create({data:{...d,chargedAt:new Date(d.chargedAt),subscriptionId:id,currency:sub.currency,expectedAmount:sub.amount}});}
+ @Post(":id/charges") async charge(@Req() r:AuthReq,@Param("id") id:string,@Body() raw:unknown){const d=parse(chargeSchema,raw);const sub=await this.db.subscription.findFirst({where:{id,userId:r.userId}});if(!sub)throw new NotFoundException();return this.db.charge.create({data:{...d,chargedAt:new Date(d.chargedAt),subscriptionId:id,currency:sub.currency,expectedAmount:expectedCharge(sub)}});}
 }
 @ApiBearerAuth() @UseGuards(AuthGuard) @Controller("payment-methods")
 class MethodController{

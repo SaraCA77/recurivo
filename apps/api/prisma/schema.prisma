@@ -54,6 +54,10 @@ model Subscription {
   plan String?
   amount Decimal @db.Decimal(14,2)
   currency String
+  shareMode String @default("PERSONAL")
+  shareCount Int @default(1)
+  shareAmount Decimal? @db.Decimal(14,2)
+  shareWith String?
   frequency Frequency
   status SubStatus @default(ACTIVE)
   nextCharge DateTime @db.Date
