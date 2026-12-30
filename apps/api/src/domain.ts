@@ -17,3 +17,5 @@ export function monthlyFactor(f:string){return ({WEEKLY:52/12,MONTHLY:1,QUARTERL
 export function datesUntil(date:string,today:string){return Math.round((Date.parse(date.slice(0,10))-Date.parse(today.slice(0,10)))/86400000);}
 
 export function expectedCharge(s:{amount:unknown;currency:string;shareMode?:string;shareCount?:number;shareAmount?:unknown}){if(s.shareMode!=="MEMBER")return Number(s.amount);const n=s.shareAmount==null?Number(s.amount)/Math.max(2,s.shareCount||2):Number(s.shareAmount);const f=["COP","CLP"].includes(s.currency)?1:100;return Math.round((n+Number.EPSILON)*f)/f;}
+
+export function scheduledChargeId(subscriptionId:string,scheduledDay:string){return "scheduled:"+subscriptionId+":"+scheduledDay;}

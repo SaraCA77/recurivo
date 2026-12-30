@@ -12,7 +12,7 @@ import { z } from "zod";
 import {randomBytes} from "node:crypto";
 import {passwordChangeSchema,deleteAccountSchema,publicUser,validSessionVersion,validGoogleDeletionIdentity} from "./account";
 import type { Request, Response } from "express";
-import { authSchema,registerSchema,subscriptionSchema,methodSchema,chargeSchema,expectedCharge,LEGAL_VERSION } from "./domain";
+import { authSchema,registerSchema,subscriptionSchema,methodSchema,chargeSchema,expectedCharge,dateOnly,scheduledChargeId,LEGAL_VERSION } from "./domain";
 import {GOOGLE_WEB_ORIGIN,GOOGLE_HANDOFF_COOKIE,GOOGLE_HANDOFF_AUDIENCE,GOOGLE_HANDOFF_OPTIONS,readCookie,validGoogleCsrf} from "./google-return";
 import {forgotSchema,resetSchema,newResetCode,resetDigest,RESET_MINUTES,RESET_COOLDOWN_MS} from "./password-reset";
 import {mailReady,sendMail,welcomeMessage,resetMessage,type Language} from "./mail";
@@ -141,6 +141,14 @@ class SubscriptionController{
  @Put(":id") async update(@Req() r:AuthReq,@Param("id") id:string,@Body() raw:unknown){const d=parse(subscriptionSchema,raw);await this.method(r.userId,d.paymentMethodId);const out=await this.db.subscription.updateMany({where:{id,userId:r.userId},data:{...d,nextCharge:new Date(d.nextCharge),manageUrl:d.manageUrl||null,paymentMethodId:d.paymentMethodId||null}});if(!out.count)throw new NotFoundException();return {ok:true};}
  @Delete(":id") async remove(@Req() r:AuthReq,@Param("id") id:string){const out=await this.db.subscription.deleteMany({where:{id,userId:r.userId}});if(!out.count)throw new NotFoundException();return {ok:true};}
  @Post(":id/charges") async charge(@Req() r:AuthReq,@Param("id") id:string,@Body() raw:unknown){const d=parse(chargeSchema,raw);const sub=await this.db.subscription.findFirst({where:{id,userId:r.userId}});if(!sub)throw new NotFoundException();return this.db.charge.create({data:{...d,chargedAt:new Date(d.chargedAt),subscriptionId:id,currency:sub.currency,expectedAmount:expectedCharge(sub)}});}
+ @Put(":id/charges/scheduled/:day") async scheduledCharge(@Req() r:AuthReq,@Param("id") id:string,@Param("day") day:string,@Body() raw:unknown){
+  const d=parse(chargeSchema,raw),scheduled=parse(dateOnly,day);const sub=await this.db.subscription.findFirst({where:{id,userId:r.userId}});if(!sub)throw new NotFoundException();
+  const key=scheduledChargeId(sub.id,scheduled);
+  return this.db.charge.upsert({where:{id:key},create:{id:key,...d,chargedAt:new Date(d.chargedAt),subscriptionId:id,currency:sub.currency,expectedAmount:expectedCharge(sub)},update:{...d,chargedAt:new Date(d.chargedAt)}});
+ }
+ @Put(":id/charges/:chargeId") async editCharge(@Req() r:AuthReq,@Param("id") id:string,@Param("chargeId") chargeId:string,@Body() raw:unknown){
+  const d=parse(chargeSchema,raw);const result=await this.db.charge.updateMany({where:{id:chargeId,subscriptionId:id,subscription:{userId:r.userId}},data:{...d,chargedAt:new Date(d.chargedAt)}});if(!result.count)throw new NotFoundException();return {ok:true};
+ }
 }
 @ApiBearerAuth() @UseGuards(AuthGuard) @Controller("payment-methods")
 class MethodController{

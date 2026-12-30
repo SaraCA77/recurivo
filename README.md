@@ -31,6 +31,7 @@ Recurivo centraliza las suscripciones y los pagos recurrentes para saber qué pa
 - Importación opcional desde Gmail, búsqueda de recibos y facturas, reconocimiento de proveedores y sugerencias editables.
 - Importación desde imagen o cámara mediante OCR en el navegador; fecha y moneda inferidas se verifican antes de guardar.
 - Recurivo Insights: recomendaciones por reglas, comparación de importes facturados/confirmados, revisiones mensuales de uso, simulador de ahorro, ahorro real registrado por el usuario y aportes compartidos por fecha de cobro. Monedas separadas; no se verifican transferencias ni se cancela ningún servicio automáticamente.
+- Historial de cobros: genera previsiones desde la fecha configurada (hasta 90 días futuros y 12 meses vencidos); permite editar importe, fecha y estado. No se consideran pagos reales hasta que se facturen o confirmen. La pestaña Cambios de precio de Insights compara solo registros facturados/confirmados. Los aportes se gestionan desde cada suscripción compartida.
 - Demo sin cuenta con datos ficticios; los cambios no se guardan de forma persistente.
 
 No tenemos conexión bancaria, no efectuamos pagos ni cancelamos suscripciones externas. Los importes y alertas son estimaciones; registrar una factura no significa que un banco haya confirmado el pago.
@@ -176,6 +177,7 @@ Las rutas privadas requieren un token Bearer válido. Todas las consultas de sus
 | GET /insights | Revisiones, ahorros y periodos compartidos de la cuenta |
 | PUT /insights/reviews/:id · PUT /insights/shared/:id | Guardar revisión mensual y aportes por fecha |
 | POST /insights/savings · DELETE /insights/savings/:id | Registrar o eliminar ahorro confirmado por el usuario |
+| PUT /subscriptions/:id/charges/scheduled/:day · PUT /subscriptions/:id/charges/:chargeId | Editar o confirmar un cobro previsto o registrado |
 
 ## Despliegue
 
