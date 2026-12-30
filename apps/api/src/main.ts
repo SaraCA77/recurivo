@@ -14,6 +14,8 @@ import {passwordChangeSchema,deleteAccountSchema,publicUser,validSessionVersion,
 import type { Request, Response } from "express";
 import { authSchema,registerSchema,subscriptionSchema,methodSchema,chargeSchema,expectedCharge,LEGAL_VERSION } from "./domain";
 import {GOOGLE_WEB_ORIGIN,GOOGLE_HANDOFF_COOKIE,GOOGLE_HANDOFF_AUDIENCE,GOOGLE_HANDOFF_OPTIONS,readCookie,validGoogleCsrf} from "./google-return";
+import {forgotSchema,resetSchema,newResetCode,resetDigest,RESET_MINUTES,RESET_COOLDOWN_MS} from "./password-reset";
+import {mailReady,sendMail,welcomeMessage,resetMessage,type Language} from "./mail";
 import { hashPassword,verifyPassword,requiredSecret } from "./security";
 type AuthReq=Request & {userId:string;sessionVersion:number};
 function parse<S extends z.ZodTypeAny>(schema:S,body:unknown):z.output<S>{const r=schema.safeParse(body);if(!r.success)throw new BadRequestException(r.error.issues.map(i=>i.path.join(".")+": "+i.message));return r.data;}
@@ -32,17 +34,17 @@ function parse<S extends z.ZodTypeAny>(schema:S,body:unknown):z.output<S>{const 
 class AuthController{
  constructor(@Inject(DB) private db:DB,@Inject(JwtService) private jwt:JwtService){}
  private async token(user:Parameters<typeof publicUser>[0]&{sessionVersion:number}){return {token:await this.jwt.signAsync({sub:user.id,ver:user.sessionVersion}),user:publicUser(user)};}
- @Post("register") async register(@Body() raw:unknown){const {name,email,password,legalVersion}=parse(registerSchema,raw);try{const u=await this.db.user.create({data:{name,email,passwordHash:await hashPassword(password),...(legalVersion?{legalVersion,legalAcceptedAt:new Date()}: {})}});return this.token(u);}catch(e){if(e instanceof Prisma.PrismaClientKnownRequestError&&e.code==="P2002")throw new ConflictException("Account already exists");throw e;}}
+ @Post("register") async register(@Body() raw:unknown){const {name,email,password,legalVersion,lang}=parse(registerSchema,raw);try{const u=await this.db.user.create({data:{name,email,passwordHash:await hashPassword(password),...(legalVersion?{legalVersion,legalAcceptedAt:new Date()}: {})}});void sendMail(u.email,welcomeMessage(u.name,lang));return this.token(u);}catch(e){if(e instanceof Prisma.PrismaClientKnownRequestError&&e.code==="P2002")throw new ConflictException("Account already exists");throw e;}}
  @Post("login") async login(@Body() raw:unknown){const {email,password}=parse(authSchema,raw);const u=await this.db.user.findUnique({where:{email}});if(!u?.passwordHash||!await verifyPassword(password,u.passwordHash))throw new UnauthorizedException("Invalid credentials");return this.token(u);}
- private async googleUser(credential:string,legalVersion?:typeof LEGAL_VERSION){const audience=process.env.GOOGLE_CLIENT_ID;if(!audience)throw new ServiceUnavailableException("Google sign-in not configured");let p;try{p=(await new OAuth2Client(audience).verifyIdToken({idToken:credential,audience})).getPayload();}catch{throw new UnauthorizedException("Invalid Google credential");}if(!p?.email||!p.email_verified||!p.sub)throw new UnauthorizedException("Verified Google email required");const existing=await this.db.user.findUnique({where:{googleSub:p.sub}});if(existing)return legalVersion&&existing.legalVersion!==legalVersion?await this.db.user.update({where:{id:existing.id},data:{legalVersion,legalAcceptedAt:new Date()}}):existing;const email=p.email.toLowerCase();if(await this.db.user.findUnique({where:{email}}))throw new ConflictException("Existing account: use your original sign-in method");try{return await this.db.user.create({data:{email,name:p.name||email,googleSub:p.sub,...(legalVersion?{legalVersion,legalAcceptedAt:new Date()}: {})}});}catch(e){if(e instanceof Prisma.PrismaClientKnownRequestError&&e.code==="P2002")throw new ConflictException("Account already exists");throw e;}}
- @Post("google") async google(@Body() raw:unknown){const {credential,legalVersion}=parse(z.object({credential:z.string().min(20).max(10000),legalVersion:z.literal(LEGAL_VERSION).optional()}).strict(),raw);return this.token(await this.googleUser(credential,legalVersion));}
+ private async googleUser(credential:string,legalVersion?:typeof LEGAL_VERSION,lang:Language="es"){const audience=process.env.GOOGLE_CLIENT_ID;if(!audience)throw new ServiceUnavailableException("Google sign-in not configured");let p;try{p=(await new OAuth2Client(audience).verifyIdToken({idToken:credential,audience})).getPayload();}catch{throw new UnauthorizedException("Invalid Google credential");}if(!p?.email||!p.email_verified||!p.sub)throw new UnauthorizedException("Verified Google email required");const existing=await this.db.user.findUnique({where:{googleSub:p.sub}});if(existing)return legalVersion&&existing.legalVersion!==legalVersion?await this.db.user.update({where:{id:existing.id},data:{legalVersion,legalAcceptedAt:new Date()}}):existing;const email=p.email.toLowerCase();if(await this.db.user.findUnique({where:{email}}))throw new ConflictException("Existing account: use your original sign-in method");try{const u=await this.db.user.create({data:{email,name:p.name||email,googleSub:p.sub,...(legalVersion?{legalVersion,legalAcceptedAt:new Date()}: {})}});void sendMail(u.email,welcomeMessage(u.name,lang));return u;}catch(e){if(e instanceof Prisma.PrismaClientKnownRequestError&&e.code==="P2002")throw new ConflictException("Account already exists");throw e;}}
+ @Post("google") async google(@Body() raw:unknown){const {credential,legalVersion,lang}=parse(z.object({credential:z.string().min(20).max(10000),legalVersion:z.literal(LEGAL_VERSION).optional(),lang:z.enum(["es","en"]).default("es")}).strict(),raw);return this.token(await this.googleUser(credential,legalVersion,lang));}
  // Google Identity Services POSTs the ID credential to the first-party login URI.
  @Post("google/callback") async googleCallback(@Body() raw:unknown,@Req() req:Request,@Res() res:Response){
   res.set("Cache-Control","no-store");
   const d=z.object({credential:z.string().min(20).max(10000),g_csrf_token:z.string().min(1).max(512)}).safeParse(raw);
   if(!d.success||!validGoogleCsrf(req.headers.cookie,d.data.g_csrf_token))return res.redirect(303,GOOGLE_WEB_ORIGIN+"/?google=invalid");
   try{
-   const u=await this.googleUser(d.data.credential);
+   const u=await this.googleUser(d.data.credential,undefined,req.get("accept-language")?.toLowerCase().startsWith("en")?"en":"es");
    const handoff=await this.jwt.signAsync({sub:u.id,ver:u.sessionVersion},{audience:GOOGLE_HANDOFF_AUDIENCE,expiresIn:"2m"});
    res.cookie(GOOGLE_HANDOFF_COOKIE,handoff,{...GOOGLE_HANDOFF_OPTIONS,maxAge:120000});
    return res.redirect(303,GOOGLE_WEB_ORIGIN+"/?google=return");
@@ -67,9 +69,39 @@ class AuthController{
   if(!u.passwordHash)throw new BadRequestException("Password is managed by Google");
   if(!await verifyPassword(d.currentPassword,u.passwordHash))throw new UnauthorizedException("Current password is incorrect");
   const passwordHash=await hashPassword(d.newPassword);
-  const out=await this.db.user.updateMany({where:{id:u.id,sessionVersion:u.sessionVersion,passwordHash:u.passwordHash},data:{passwordHash,sessionVersion:{increment:1}}});
+  const out=await this.db.user.updateMany({where:{id:u.id,sessionVersion:u.sessionVersion,passwordHash:u.passwordHash},data:{passwordHash,sessionVersion:{increment:1},passwordResetHash:null,passwordResetExpiresAt:null}});
   if(!out.count)throw new ConflictException("Account changed; sign in again");
   return this.token({...u,passwordHash,sessionVersion:u.sessionVersion+1});
+ }
+ @Get("recovery-status") recoveryStatus(){return {available:mailReady()};}
+ @Post("forgot-password") @Throttle({default:{limit:5,ttl:300000}}) async forgotPassword(@Body() raw:unknown){
+  const {email,lang}=parse(forgotSchema,raw);
+  if(!mailReady())throw new ServiceUnavailableException("Password recovery is temporarily unavailable");
+  // Return the same response regardless of account existence or Google-only login.
+  // Railway is a persistent Node service; do not expose mail delivery timing to clients.
+  void this.issueReset(email,lang).catch(()=>console.warn("Password recovery request failed"));
+  return {ok:true};
+ }
+ private async issueReset(email:string,lang:Language){
+  const u=await this.db.user.findUnique({where:{email},select:{id:true,passwordHash:true,sessionVersion:true}});
+  if(!u?.passwordHash)return;
+  const now=new Date(),code=newResetCode(),digest=resetDigest(email,code);
+  const updated=await this.db.user.updateMany({where:{id:u.id,passwordHash:u.passwordHash,sessionVersion:u.sessionVersion,OR:[{passwordResetRequestedAt:null},{passwordResetRequestedAt:{lte:new Date(now.getTime()-RESET_COOLDOWN_MS)}}]},data:{passwordResetHash:digest,passwordResetExpiresAt:new Date(now.getTime()+RESET_MINUTES*60000),passwordResetRequestedAt:now}});
+  if(!updated.count)return;
+  if(!await sendMail(email,resetMessage(code,lang))){
+   // Do not leave a working but undelivered code or invalidate a newer request.
+   await this.db.user.updateMany({where:{id:u.id,passwordResetHash:digest},data:{passwordResetHash:null,passwordResetExpiresAt:null}});
+  }
+ }
+ @Post("reset-password") @Throttle({default:{limit:8,ttl:300000}}) async resetPassword(@Body() raw:unknown){
+  const {email,code,password}=parse(resetSchema,raw);
+  const digest=resetDigest(email,code);
+  const u=await this.db.user.findFirst({where:{email,passwordHash:{not:null},passwordResetHash:digest,passwordResetExpiresAt:{gt:new Date()}},select:{id:true,sessionVersion:true}});
+  if(!u)throw new UnauthorizedException("Invalid or expired recovery code");
+  const passwordHash=await hashPassword(password);
+  const out=await this.db.user.updateMany({where:{id:u.id,sessionVersion:u.sessionVersion,passwordHash:{not:null},passwordResetHash:digest,passwordResetExpiresAt:{gt:new Date()}},data:{passwordHash,sessionVersion:{increment:1},passwordResetHash:null,passwordResetExpiresAt:null}});
+  if(!out.count)throw new UnauthorizedException("Invalid or expired recovery code");
+  return {ok:true};
  }
  @Post("delete-challenge") @UseGuards(AuthGuard) async deleteChallenge(@Req() req:AuthReq){
   const u=await this.db.user.findUnique({where:{id:req.userId},select:{googleSub:true}});

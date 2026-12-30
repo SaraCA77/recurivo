@@ -12,7 +12,7 @@ export const subscriptionSchema=z.object({
 export const chargeSchema=z.object({amount,chargedAt:dateOnly,status:z.enum(["REPORTED","INVOICED","CONFIRMED"]),note:z.string().trim().max(300).optional()}).strict();
 export const authSchema=z.object({email:z.string().trim().email().max(254).transform(v=>v.toLowerCase()),password:z.string().min(12).max(128)}).strict();
 export const LEGAL_VERSION="beta-1.0-2026-12-29";
-export const registerSchema=authSchema.extend({name:z.string().trim().min(1).max(80),legalVersion:z.literal(LEGAL_VERSION).optional()});
+export const registerSchema=authSchema.extend({name:z.string().trim().min(1).max(80),legalVersion:z.literal(LEGAL_VERSION).optional(),lang:z.enum(["es","en"]).default("es")});
 export function monthlyFactor(f:string){return ({WEEKLY:52/12,MONTHLY:1,QUARTERLY:1/3,SEMIANNUAL:1/6,YEARLY:1/12} as Record<string,number>)[f]??0;}
 export function datesUntil(date:string,today:string){return Math.round((Date.parse(date.slice(0,10))-Date.parse(today.slice(0,10)))/86400000);}
 

@@ -39,3 +39,15 @@ First MVP, not a production-ready financial or banking platform. Email verificat
 npm test
 npm run build
 ```
+
+### Transactional email (Brevo)
+
+Set `BREVO_API_KEY` and `BREVO_FROM_EMAIL` in the **Railway API service** (never in Vercel or the repo). The sender must be verified in Brevo; an authenticated sending domain is recommended. Use a least-privilege API key for transactional email. The API sends localized HTML and plain-text messages using the Recurivo logo and palette, without a separate mail service.
+
+- New email/password and Google accounts receive a beta welcome email; existing accounts are not re-sent welcome mail. Delivery is best effort and does not block successful signup.
+- `POST /api/auth/forgot-password`: generic response for all addresses; only password accounts get a 16-hex-character code. A DB-backed two-minute cooldown and endpoint throttling limit requests. Codes are stored as SHA-256 digests, expire after 20 minutes, and are replaced on new issuance. If mail is not configured, requests return 503.
+- `POST /api/auth/reset-password`: validates the code and new password (12–128 characters), atomically consumes the code and revokes all sessions by incrementing sessionVersion. Password changes also invalidate outstanding codes. Codes do not appear in URL links.
+- `GET /api/auth/recovery-status` indicates whether the two Brevo environment variables are present (not a provider connectivity check).
+- Test real delivery with a separate beta account after verifying the sender and API settings. Check Brevo transactional logs for delivery failures. Never log API keys, passwords, or reset codes in application logs.
+
+The Prisma migration is additive; Railway's existing pre-deploy command runs it automatically.

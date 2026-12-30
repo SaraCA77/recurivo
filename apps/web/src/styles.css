@@ -65,3 +65,12 @@
 .delete-dialog .modal-head h2 svg{color:var(--red);flex-shrink:0}
 .delete-google{margin:12px 0}
 @media(max-width:600px){.profile-details{grid-template-columns:1fr}.profile-card{padding:16px}.delete-dialog .modal-actions{flex-wrap:wrap}.delete-dialog .modal-actions button{flex:1;white-space:normal}.sidebar.mobile-open{overflow:auto}}
+.auth-inner .forgot-link{align-self:flex-end;margin:-2px 0 4px;color:var(--accent);font-size:13px;padding:4px 0;text-decoration:underline}
+.recovery-panel{width:min(100%,440px);position:relative;text-align:left;display:flex;flex-direction:column;gap:16px;padding:30px}
+.recovery-panel h2{font-size:25px;margin:0;letter-spacing:-.5px}
+.recovery-panel .recovery-lang{position:absolute;top:13px;right:12px;font-size:12px}
+.recovery-icon{display:grid;place-items:center;width:52px;height:52px;border-radius:15px;background:var(--soft);color:var(--accent)}
+.recovery-form{display:flex;flex-direction:column;gap:13px}
+.recovery-form label{display:flex;flex-direction:column;gap:6px}
+.recovery-note{font-size:12px;line-height:1.5}
+@media(max-width:440px){.recovery-panel{padding:23px 18px}.recovery-page{padding:15px}}
