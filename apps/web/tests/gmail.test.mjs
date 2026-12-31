@@ -160,3 +160,17 @@ test("Cancellation does not retry a network failure",async()=>{
  try{await assert.rejects(scanGmail("test",controller.signal),{name:"AbortError"});assert.equal(count,1)}
  finally{globalThis.fetch=prev}
 });
+test("Incomplete response does not prevent later valid invoices from being imported",async()=>{
+ const prev=globalThis.fetch;let attempts=0;const progress=[];
+ globalThis.fetch=async(url)=>{
+  const u=new URL(url);
+  if(u.pathname.endsWith("/messages"))return new Response(JSON.stringify({messages:[{id:"bad"},{id:"first"},{id:"last"}]}));
+  if(u.pathname.endsWith("/bad")){attempts++;return attempts%2?new Response("{"):new Response("null")}
+  return new Response(JSON.stringify(invoice("Apple <no_reply@email.apple.com>","Your receipt from Apple",u.pathname.endsWith("/last")?"Apple Music\nMonthly\nUSD 9.99":"iCloud+\nMonthly\nUSD 3.99")));
+ };
+ try{
+  const result=await scanGmail("test",new AbortController().signal,p=>progress.push(p),50);
+  assert.equal(attempts,4);assert.equal(result.scanned,2);assert.equal(result.skipped,1);assert.equal(result.processed,3);assert.equal(result.total,3);
+  assert.equal(result.warning,"GMAIL_RESPONSE");assert.equal(result.candidates.length,2);assert.equal(progress.at(-1).processed,3);
+ }finally{globalThis.fetch=prev}
+});

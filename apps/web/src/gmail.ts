@@ -168,7 +168,7 @@ export function parseMessages(m:Message):Candidate[]{
  if(!recurring.test(all)&&!(targeted&&invoiceSignal)&&!genericInvoice)return [];
  const sender=from.split("<")[0].trim().replace(/^["']|["']$/g,"");
  const name=(provider||sender||domain).slice(0,100);if(!name||!domain)return [];
- const time=Number(m.internalDate),date=Number.isFinite(time)&&time>0?new Date(time).toISOString().slice(0,10):"";
+ const time=Number(m.internalDate),date=Number.isFinite(time)&&time>0&&time<=8.64e15?new Date(time).toISOString().slice(0,10):"";
  const common={provider:provider||undefined,date};
  // Extract each product independently; never apply an invoice-wide total to separate items.
  if(targeted||genericInvoice||recurring.test(all)){
@@ -204,8 +204,8 @@ export function parseMessages(m:Message):Candidate[]{
 }
 // Compatibility helper for one-item receipts and existing parser consumers.
 export function parseMessage(m:Message):Candidate|null{return parseMessages(m)[0]||null;}
-export type ScanProgress={stage:"search"|"read";scanned:number;total:number};
-export type ScanResult={candidates:Candidate[];scanned:number;limited:boolean;skipped:number;warning?:string};
+export type ScanProgress={stage:"search"|"read";scanned:number;total:number;processed:number};
+export type ScanResult={candidates:Candidate[];scanned:number;limited:boolean;skipped:number;total:number;processed:number;warning?:string};
 type GmailErrorBody={error?:{status?:string;errors?:{reason?:string}[];details?:{reason?:string}[]}};
 export function classifyGmailError(status:number,body:GmailErrorBody):string{
  const reasons=[...(body?.error?.errors||[]),...(body?.error?.details||[])].map(r=>r.reason);
@@ -233,7 +233,7 @@ function wait(ms:number,signal:AbortSignal):Promise<void>{
 export async function scanGmail(token:string,signal:AbortSignal,onProgress?:(p:ScanProgress)=>void,limit:50|200=200):Promise<ScanResult>{
  const base="https://gmail.googleapis.com/gmail/v1/users/me";
  const checkAbort=()=>{if(signal.aborted)throw new DOMException("Aborted","AbortError")};
- async function get<T>(path:string):Promise<T>{
+ async function get<T>(path:string,valid:(body:unknown)=>boolean):Promise<T>{
   for(let attempt=0;;attempt++){
    checkAbort();
    const request=new AbortController();
@@ -245,7 +245,7 @@ export async function scanGmail(token:string,signal:AbortSignal,onProgress?:(p:S
    try{
     const res=await fetch(base+path,{headers:{Authorization:"Bearer "+token},signal:request.signal,cache:"no-store"});
     if(res.ok){
-     try{return await res.json() as T}
+     try{const body:unknown=await res.json();if(valid(body))return body as T;code="GMAIL_RESPONSE"}
      catch(e){if(timedOut||request.signal.aborted||e instanceof TypeError)throw e;code="GMAIL_RESPONSE"}
     }else{
      // Never surface or log Google's raw response or mailbox contents.
@@ -275,37 +275,55 @@ export async function scanGmail(token:string,signal:AbortSignal,onProgress?:(p:S
   {q:'newer_than:365d {from:hostinger.com from:hostinger.es from:hostinger.com.br} '+terms,max:40},
   {q:'newer_than:365d -from:apple.com -from:godaddy.com -from:hostinger.com -from:hostinger.es -from:hostinger.com.br {subject:invoice subject:receipt subject:subscription subject:renewal subject:factura subject:recibo subject:suscripción subject:renovación subject:cobro subject:payment subject:pago "amount paid" "total pagado" "payment received" "pago recibido" "billing period" "período de facturación"}',max:80},
  ];
- const lists:{messages?:{id:string}[];nextPageToken?:string}[]=[],candidates:Candidate[]=[];
- let warning:string|undefined,scanned=0,skipped=0;
- onProgress?.({stage:"search",scanned:0,total:0});
- // Sequential searches and at most two concurrent message downloads per mailbox.
- // If Google refuses a request, don't keep hammering the mailbox.
+ type MessageList={messages?:{id:string}[];nextPageToken?:string};
+ const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&!Array.isArray(v);
+ const validList=(v:unknown)=>object(v)&&(v.messages===undefined||(Array.isArray(v.messages)&&v.messages.every(m=>object(m)&&typeof m.id==="string"&&m.id.length>0)))&&(v.nextPageToken===undefined||typeof v.nextPageToken==="string")&&!("error" in v);
+ const validMessage=(v:unknown)=>object(v)&&object(v.payload);
+ const recoverable=(code:string)=>["GMAIL_NETWORK","GMAIL_TIMEOUT","GMAIL_RESPONSE","GMAIL_TEMPORARY"].includes(code);
+ const errorCode=(e:unknown)=>e instanceof Error&&e.message.startsWith("GMAIL_")?e.message:"GMAIL_ERROR";
+ const lists:MessageList[]=[],candidates:Candidate[]=[];
+ let searchWarning:string|undefined,warning:string|undefined,scanned=0,skipped=0,processed=0,failedSearches=0;
+ onProgress?.({stage:"search",scanned:0,total:0,processed:0});
  for(const {q,max} of queries){
-  try{lists.push(await get("/messages?"+new URLSearchParams({q,maxResults:String(limit===50?max/4:max),fields:"messages(id),nextPageToken"})))}
-  catch(e){checkAbort();warning=(e as Error).message;break}
- }
- const ids=[...new Set(lists.flatMap(l=>(l.messages||[]).map(m=>m.id)))];
- // A rate or permission failure during search should not trigger more requests.
- if(warning&&(!ids.length||!["GMAIL_NETWORK","GMAIL_TIMEOUT","GMAIL_RESPONSE","GMAIL_TEMPORARY"].includes(warning)))throw new Error(warning);
- const searchWarning=warning;
- warning=undefined;
- let parseFailures=0;
- onProgress?.({stage:"read",scanned:0,total:ids.length});
- for(let i=0;i<ids.length;i+=2){
-  const batch=await Promise.allSettled(ids.slice(i,i+2).map(id=>get<Message>("/messages/"+encodeURIComponent(id)+"?format=full")));
-  for(const r of batch){
-   checkAbort();
-   if(r.status==="fulfilled"){scanned++;try{candidates.push(...parseMessages(r.value))}catch{skipped++;parseFailures++}}
-   else {skipped++;const code=(r.reason as Error).message;if(code!=="GMAIL_NOT_FOUND")warning=code.startsWith("GMAIL_")?code:"GMAIL_ERROR";}
+  try{
+   lists.push(await get<MessageList>("/messages?"+new URLSearchParams({q,maxResults:String(limit===50?max/4:max),fields:"messages(id),nextPageToken"}),validList));
+   failedSearches=0;
+  }catch(e){
+   checkAbort();const code=errorCode(e);searchWarning=code;
+   if(!recoverable(code))throw new Error(code);
+   if(++failedSearches>=2)break;
   }
-  onProgress?.({stage:"read",scanned,total:ids.length});
-  if(warning)break;
-  if(i+2<ids.length)await wait(150,signal);
+ }
+ const ids=[...new Set(lists.flatMap(l=>(l.messages||[]).map(m=>m.id)))].slice(0,limit);
+ if(searchWarning&&!ids.length)throw new Error(searchWarning);
+ onProgress?.({stage:"read",scanned:0,total:ids.length,processed:0});
+ let consecutiveFailures=0,serial=false;
+ for(let i=0;i<ids.length;){
+  const size=serial?1:2;
+  const batch=await Promise.allSettled(ids.slice(i,i+size).map(id=>get<Message>("/messages/"+encodeURIComponent(id)+"?format=full&fields=internalDate%2Cpayload",validMessage)));
+  let halt=false;
+  for(const r of batch){
+   checkAbort();processed++;
+   if(r.status==="fulfilled"){
+    try{candidates.push(...parseMessages(r.value));scanned++;consecutiveFailures=0}
+    catch{skipped++;warning=warning||"GMAIL_PARSE";consecutiveFailures=0}
+   }else{
+    skipped++;const code=errorCode(r.reason);
+    if(code==="GMAIL_NOT_FOUND"){consecutiveFailures=0;continue}
+    if(!recoverable(code)){warning=code;halt=true;continue}
+    warning=warning||code;serial=true;
+    if(++consecutiveFailures>=3){warning=code;halt=true}
+   }
+  }
+  i+=size;
+  onProgress?.({stage:"read",scanned,total:ids.length,processed});
+  if(halt)break;
+  if(i<ids.length)await wait(150,signal);
  }
  if(warning&&!scanned)throw new Error(warning);
- warning=warning||searchWarning||(parseFailures?"GMAIL_PARSE":undefined);
+ warning=warning||searchWarning;
  const unique=new Map<string,Candidate>();
  for(const c of candidates.sort((a,b)=>b.date.localeCompare(a.date))){const k=c.name.toLowerCase()+"|"+c.currency;if(!unique.has(k)||(!unique.get(k)!.amount&&c.amount))unique.set(k,c);}
  const matches=[...unique.values()];
- return {candidates:matches.filter(c=>c.amount||c.currency||!matches.some(x=>x.name.toLowerCase()===c.name.toLowerCase()&&!!x.amount)),scanned,limited:lists.some(l=>!!l.nextPageToken),skipped,warning};
+ return {candidates:matches.filter(c=>c.amount||c.currency||!matches.some(x=>x.name.toLowerCase()===c.name.toLowerCase()&&!!x.amount)),scanned,limited:lists.some(l=>!!l.nextPageToken),skipped,total:ids.length,processed,warning};
 }
