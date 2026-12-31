@@ -1,7 +1,7 @@
 import "reflect-metadata";
 import "dotenv/config";
 import { NestFactory, APP_GUARD } from "@nestjs/core";
-import { Module, Inject, Controller, Get, Post, Put, Delete, Body, Param, Req, Res, Injectable, CanActivate, ExecutionContext, UseGuards, BadRequestException, UnauthorizedException, ConflictException, NotFoundException, ServiceUnavailableException, OnModuleDestroy } from "@nestjs/common";
+import { Module, Inject, Controller, Get, Post, Put, Delete, Body, Param, Req, Res, Injectable, CanActivate, ExecutionContext, UseGuards, BadRequestException, UnauthorizedException, ConflictException, NotFoundException, ServiceUnavailableException, HttpException, OnModuleDestroy } from "@nestjs/common";
 import { JwtModule, JwtService } from "@nestjs/jwt";
 import { ThrottlerModule, ThrottlerGuard, Throttle } from "@nestjs/throttler";
 import { SwaggerModule, DocumentBuilder, ApiBearerAuth } from "@nestjs/swagger";
@@ -15,7 +15,8 @@ import type { Request, Response } from "express";
 import { authSchema,registerSchema,subscriptionSchema,methodSchema,chargeSchema,expectedCharge,dateOnly,scheduledChargeId,LEGAL_VERSION } from "./domain";
 import {GOOGLE_WEB_ORIGIN,GOOGLE_HANDOFF_COOKIE,GOOGLE_HANDOFF_AUDIENCE,GOOGLE_HANDOFF_OPTIONS,readCookie,validGoogleCsrf} from "./google-return";
 import {forgotSchema,resetSchema,newResetCode,resetDigest,RESET_MINUTES,RESET_COOLDOWN_MS} from "./password-reset";
-import {mailReady,sendMail,welcomeMessage,resetMessage,type Language} from "./mail";
+import {mailReady,sendMail,welcomeMessage,resetMessage,gmailBetaMessage,type Language} from "./mail";
+import {GMAIL_BETA_RECIPIENT,gmailBetaSchema,GmailBetaRateLimit} from "./gmail-beta";
 import {reviewSchema,savingSchema,periodSchema,validPeriodRows} from "./insights";
 import { hashPassword,verifyPassword,requiredSecret } from "./security";
 type AuthReq=Request & {userId:string;sessionVersion:number};
@@ -33,6 +34,7 @@ function parse<S extends z.ZodTypeAny>(schema:S,body:unknown):z.output<S>{const 
 }
 @Controller("auth") @Throttle({default:{limit:8,ttl:60000}})
 class AuthController{
+ private readonly gmailBetaLimit=new GmailBetaRateLimit();
  constructor(@Inject(DB) private db:DB,@Inject(JwtService) private jwt:JwtService){}
  private async token(user:Parameters<typeof publicUser>[0]&{sessionVersion:number}){return {token:await this.jwt.signAsync({sub:user.id,ver:user.sessionVersion}),user:publicUser(user)};}
  @Post("register") async register(@Body() raw:unknown){const {name,email,password,legalVersion,lang}=parse(registerSchema,raw);try{const u=await this.db.user.create({data:{name,email,passwordHash:await hashPassword(password),...(legalVersion?{legalVersion,legalAcceptedAt:new Date()}: {})}});void sendMail(u.email,welcomeMessage(u.name,lang));return this.token(u);}catch(e){if(e instanceof Prisma.PrismaClientKnownRequestError&&e.code==="P2002")throw new ConflictException("Account already exists");throw e;}}
@@ -73,6 +75,16 @@ class AuthController{
   const out=await this.db.user.updateMany({where:{id:u.id,sessionVersion:u.sessionVersion,passwordHash:u.passwordHash},data:{passwordHash,sessionVersion:{increment:1},passwordResetHash:null,passwordResetExpiresAt:null}});
   if(!out.count)throw new ConflictException("Account changed; sign in again");
   return this.token({...u,passwordHash,sessionVersion:u.sessionVersion+1});
+ }
+ @Post("gmail-beta-request") @UseGuards(AuthGuard) @Throttle({default:{limit:5,ttl:3600000}}) async gmailBetaRequest(@Req() req:AuthReq,@Body() raw:unknown){
+  const {email}=parse(gmailBetaSchema,raw);
+  if(!mailReady())throw new ServiceUnavailableException("Request email service unavailable");
+  if(!this.gmailBetaLimit.reserve(req.userId))throw new HttpException("Request limit reached",429);
+  if(!await sendMail(GMAIL_BETA_RECIPIENT,gmailBetaMessage(email))){
+   this.gmailBetaLimit.release(req.userId);
+   throw new ServiceUnavailableException("Request email could not be sent");
+  }
+  return {ok:true};
  }
  @Get("recovery-status") recoveryStatus(){return {available:mailReady()};}
  @Post("forgot-password") @Throttle({default:{limit:5,ttl:300000}}) async forgotPassword(@Body() raw:unknown){

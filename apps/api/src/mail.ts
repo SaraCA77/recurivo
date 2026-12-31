@@ -27,6 +27,11 @@ export function resetMessage(code:string,lang:Language):Message{
  const url=HOME+"/#recover";
  return {subject:es?"Tu código para recuperar la contraseña de Recurivo":"Your Recurivo password reset code",htmlContent:layout(lang,heading,content,es?"Cambiar mi contraseña":"Change my password",url,es?"Este es un correo de seguridad automático. Nunca te pediremos tu contraseña por correo.":"This is an automated security email. We will never ask for your password by email."),textContent:(es?`Tu código de recuperación es: ${visible}. Vence en ${RESET_MINUTES} minutos y solo puede usarse una vez. Ingresa a ${url}. Si no lo solicitaste, ignora el mensaje. No compartas tu código.`:`Your recovery code is: ${visible}. It expires in ${RESET_MINUTES} minutes and can be used only once. Visit ${url}. If you did not request this, ignore this message. Never share this code.`)+textCredit,tags:["password-recovery"]};
 }
+export function gmailBetaMessage(email:string):Message{
+ const heading="Nueva solicitud de acceso a Gmail";
+ const content=`<p>Una persona quiere participar en la beta privada de sincronización de Gmail.</p><p><strong>Cuenta de Google solicitada:</strong> ${escapeHtml(email)}</p><p>Agrega esta cuenta manualmente en Google Auth Platform → Público → Usuarios de prueba, si corresponde. La solicitud no otorga acceso automáticamente.</p>`;
+ return {subject:"Recurivo · Solicitud de acceso a la beta de Gmail",htmlContent:layout("es",heading,content,"Revisar usuarios de prueba","https://console.cloud.google.com/auth/audience","Solicitud enviada desde Recurivo. No contiene mensajes ni credenciales de Gmail."),textContent:`Solicitud de acceso a la beta de Gmail. Cuenta de Google: ${email}. Agrega manualmente la cuenta en Google Cloud → Google Auth Platform → Público → Usuarios de prueba, si corresponde.`,tags:["gmail-beta-request"]};
+}
 export async function sendMail(to:string,message:Message){
  if(!mailReady())return false;
  try{
