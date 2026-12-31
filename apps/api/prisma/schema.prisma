@@ -40,6 +40,7 @@ model User {
   methods PaymentMethod[]
   subscriptions Subscription[]
   savings SavingsEntry[]
+  gmailBetaRequest GmailBetaRequest?
 }
 model PaymentMethod {
   id String @id @default(uuid())
@@ -123,4 +124,13 @@ model SharedPeriod {
   rows Json
   updatedAt DateTime @updatedAt
   @@id([subscriptionId, period])
+}
+
+model GmailBetaRequest {
+  userId String @id
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  email String
+  lastSentAt DateTime?
+  sendingAt DateTime?
+  approvedAt DateTime?
 }

@@ -16,7 +16,7 @@ import { authSchema,registerSchema,subscriptionSchema,methodSchema,chargeSchema,
 import {GOOGLE_WEB_ORIGIN,GOOGLE_HANDOFF_COOKIE,GOOGLE_HANDOFF_AUDIENCE,GOOGLE_HANDOFF_OPTIONS,readCookie,validGoogleCsrf} from "./google-return";
 import {forgotSchema,resetSchema,newResetCode,resetDigest,RESET_MINUTES,RESET_COOLDOWN_MS} from "./password-reset";
 import {mailReady,sendMail,welcomeMessage,resetMessage,gmailBetaMessage,type Language} from "./mail";
-import {GMAIL_BETA_RECIPIENT,gmailBetaSchema,GmailBetaRateLimit} from "./gmail-beta";
+import {GMAIL_BETA_RECIPIENT,gmailBetaSchema,GmailBetaRateLimit,DAY,canManageGmailBeta,betaStatus,gmailBetaApprovalSchema} from "./gmail-beta";
 import {reviewSchema,savingSchema,periodSchema,validPeriodRows} from "./insights";
 import { hashPassword,verifyPassword,requiredSecret } from "./security";
 type AuthReq=Request & {userId:string;sessionVersion:number};
@@ -76,14 +76,42 @@ class AuthController{
   if(!out.count)throw new ConflictException("Account changed; sign in again");
   return this.token({...u,passwordHash,sessionVersion:u.sessionVersion+1});
  }
+ private async betaManager(userId:string){
+  return canManageGmailBeta(await this.db.user.findUnique({where:{id:userId},select:{email:true,googleSub:true}}));
+ }
+ @Get("gmail-beta-status") @UseGuards(AuthGuard) @Throttle({default:{limit:60,ttl:60000}}) async gmailBetaStatus(@Req() req:AuthReq){
+  return betaStatus(await this.db.gmailBetaRequest.findUnique({where:{userId:req.userId}}),await this.betaManager(req.userId));
+ }
  @Post("gmail-beta-request") @UseGuards(AuthGuard) @Throttle({default:{limit:5,ttl:3600000}}) async gmailBetaRequest(@Req() req:AuthReq,@Body() raw:unknown){
-  const {email}=parse(gmailBetaSchema,raw);
-  if(!mailReady())throw new ServiceUnavailableException("Request email service unavailable");
-  if(!this.gmailBetaLimit.reserve(req.userId))throw new HttpException("Request limit reached",429);
+  const {email}=parse(gmailBetaSchema,raw),now=new Date(),cutoff=new Date(now.getTime()-DAY),userId=req.userId;
+  const status=()=>this.gmailBetaStatus(req);
+  try{await this.db.gmailBetaRequest.upsert({where:{userId},create:{userId,email},update:{}});}catch(e){if(!(e instanceof Prisma.PrismaClientKnownRequestError&&e.code==="P2002"))throw e;}
+  const reserved=await this.db.gmailBetaRequest.updateMany({where:{userId,approvedAt:null,AND:[{OR:[{lastSentAt:null},{lastSentAt:{lte:cutoff}}]},{OR:[{sendingAt:null},{sendingAt:{lte:cutoff}}]}]},data:{sendingAt:now}});
+  if(!reserved.count)return status();
+  const release=()=>this.db.gmailBetaRequest.updateMany({where:{userId,sendingAt:now},data:{sendingAt:null}});
+  if(!mailReady()){await release();throw new ServiceUnavailableException("Request email service unavailable");}
+  if(!this.gmailBetaLimit.reserve(userId)){await release();throw new HttpException("Request limit reached",429);}
   if(!await sendMail(GMAIL_BETA_RECIPIENT,gmailBetaMessage(email))){
-   this.gmailBetaLimit.release(req.userId);
+   this.gmailBetaLimit.release(userId);await release();
    throw new ServiceUnavailableException("Request email could not be sent");
   }
+  await this.db.gmailBetaRequest.updateMany({where:{userId,sendingAt:now},data:{email,lastSentAt:new Date(),sendingAt:null}});
+  return status();
+ }
+ @Get("gmail-beta-admin") @UseGuards(AuthGuard) @Throttle({default:{limit:30,ttl:60000}}) async gmailBetaAdmin(@Req() req:AuthReq){
+  if(!await this.betaManager(req.userId))throw new UnauthorizedException();
+  return this.db.gmailBetaRequest.findMany({where:{OR:[{lastSentAt:{not:null}},{approvedAt:{not:null}}]},select:{userId:true,email:true,lastSentAt:true,approvedAt:true},orderBy:[{approvedAt:{sort:"asc",nulls:"first"}},{lastSentAt:"desc"}],take:200});
+ }
+ @Post("gmail-beta-approve") @UseGuards(AuthGuard) @Throttle({default:{limit:30,ttl:60000}}) async gmailBetaApprove(@Req() req:AuthReq,@Body() raw:unknown){
+  if(!await this.betaManager(req.userId))throw new UnauthorizedException();
+  const d=parse(gmailBetaApprovalSchema,raw);
+  const user=await this.db.user.findUnique({where:"userId" in d?{id:d.userId}:{email:d.accountEmail},select:{id:true}});
+  if(!user)throw new NotFoundException("Recurivo account not found");
+  const row=await this.db.gmailBetaRequest.upsert({where:{userId:user.id},create:{userId:user.id,email:d.email},update:{}});
+  if("userId" in d && row.email!==d.email)throw new ConflictException("Request changed; refresh the list");
+  const now=new Date();
+  const updated=await this.db.gmailBetaRequest.updateMany({where:{userId:user.id,email:row.email,OR:[{sendingAt:null},{sendingAt:{lte:new Date(now.getTime()-DAY)}}]},data:{email:d.email,approvedAt:now,sendingAt:null}});
+  if(!updated.count)throw new ConflictException("Request in progress; try again later");
   return {ok:true};
  }
  @Get("recovery-status") recoveryStatus(){return {available:mailReady()};}

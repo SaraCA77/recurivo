@@ -145,6 +145,8 @@ El inicio de sesión con Google y el acceso a Gmail son independientes. No se vi
 
 Gmail busca hasta 200 mensajes coincidentes de los últimos 365 días con consultas específicas para facturas, Apple, GoDaddy, Hostinger y otros proveedores. La extracción ocurre en el navegador; solo se envían los campos que la persona revisa y confirma. No se guardan los tokens de Gmail ni el contenido de los correos en la base de datos.
 
+La beta privada registra el correo solicitado, la fecha del último envío y la aprobación en PostgreSQL. Se permite un envío por cuenta cada 24 horas desde el último envío exitoso. La administradora inicia sesión con su cuenta Google verificada y usa **Administrar solicitudes de Gmail** para confirmar usuarios después de agregarlos manualmente en Google Cloud; la confirmación de Recurivo no concede permisos de Google.
+
 El OCR se ejecuta localmente en el navegador; las imágenes no se envían al backend para el reconocimiento. Los resultados pueden ser incompletos o incorrectos y requieren confirmación. Las capturas de cámara dependen de los permisos y compatibilidad del navegador.
 
 ### Brevo

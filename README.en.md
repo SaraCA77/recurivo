@@ -215,3 +215,7 @@ Recurivo does not provide financial advice or guarantee third-party service avai
 - [LinkedIn — Sara Camacho Albarracín](https://www.linkedin.com/in/sara-camacho-albarracin-b267b915a/)
 
 © 2026 Recurivo · Copyright by Sara Camacho. This attribution does not grant a license to use the source code.
+
+### Private Gmail beta requests
+
+Recurivo stores the requested email, last successful submission date and approval in PostgreSQL. Requests are limited to one per account every rolling 24 hours. The administrator signs in with her verified Google account and confirms testers in **Manage Gmail requests** after adding them to Google Cloud. Recurivo approval does not grant Google permissions.
